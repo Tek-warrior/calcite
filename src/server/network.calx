@@ -10380,6 +10380,8 @@ pub struct PlayerHot {
     by: i32 = 0
     bz: i32 = 0
     entered: u64 = 0
+    player_tracking_range: i32 = 0
+    has_extra_chunks: bool = false
 }
 
 // A trusted local login that failed only the whitelist check. Never add it
@@ -11269,6 +11271,7 @@ pub struct Network {
     flat_plain_unit_tag_gen: u64 = 0
     flat_plain_unit_ok: bool = false
     pub see_cache_enabled: bool = true
+    pub has_custom_tracking: bool = false
     // The locator bar's quick ways, which tests turn off to compare with a look at every pair;
     // how many times `update_moved_fast` and `update_player_fast` answered, and how many times
     // every pair was looked at.
@@ -25998,7 +26001,7 @@ impl Network {
         var moved_slots = List<(i32, usize)>()
         moved_slots.reserve(moved.len())
         var moved_hot = List<(usize, f64, f64, i32, i32, i32, i32, i32, bool)>()
-        var all_moved_fast = true
+        var all_moved_fast = not self.has_custom_tracking
         var moved_bits0 = 0u64
         var moved_bits1 = 0u64
         var min_mx = 1.0e30
@@ -26063,7 +26066,7 @@ impl Network {
                                         var checked_v = false
                                         if other < self.player_hot.len() {
                                             let vh = self.player_hot[other]
-                                            if vh.valid and self.connections[other] != none and vh.dim == d and vh.sender_all_sent {
+                                            if vh.valid and self.connections[other] != none and vh.dim == d and vh.sender_all_sent and not vh.has_extra_chunks {
                                                 checked_v = true
                                                 if not self.player_sight_unchanged_hot(d, tr_ref, th, vh, other) {
                                                     any_changed = true
@@ -26164,7 +26167,7 @@ impl Network {
                             } else {
                                 for (_, slot) in moved_slots {
                                     var used_hot = false
-                                    if slot < self.player_hot.len() {
+                                    if not self.has_custom_tracking and slot < self.player_hot.len() {
                                         let h = self.player_hot[slot]
                                         if h.valid and self.connections[slot] != none and h.dim == d {
                                             used_hot = true
@@ -26202,14 +26205,14 @@ impl Network {
                                                 continue
                                             }
                                             var sight = false
-                                            if ec_open and c_ref.player.dim == d {
+                                            if ec_open and c_ref.player.dim == d and not self.has_custom_tracking {
                                                 let dx = c_ref.player.x - ex
                                                 let dz = c_ref.player.z - ez
                                                 let range = f64(min(scaled_reach, c_ref.player.view * 16))
                                                 if dx * dx + dz * dz <= range * range {
                                                     sight = self.chunk_tracked(c_ref, ec)
                                                 }
-                                            } else if ec_open and c_ref.player.dim != d {
+                                            } else if ec_open {
                                                 sight = self.in_sight(tr_ref, ex, ez, c_ref)
                                             }
                                             let seen_now = if use_slots { tr_ref.sees_slot(slot) } else { tr_ref.seen_set.contains(c_ref.player.entity_id) }
@@ -33430,6 +33433,8 @@ impl Network {
             by: i32.saturate(con.player.y.floor()),
             bz: i32.saturate(con.player.z.floor()),
             entered: con.player.entered,
+            player_tracking_range: con.hooks.player_tracking_range,
+            has_extra_chunks: not con.hooks.extra_chunks.is_empty(),
         }
     }
 
@@ -33485,6 +33490,8 @@ impl Network {
                 self.player_hot[slot].bx = i32.saturate(con.player.x.floor())
                 self.player_hot[slot].by = i32.saturate(con.player.y.floor())
                 self.player_hot[slot].bz = i32.saturate(con.player.z.floor())
+                self.player_hot[slot].player_tracking_range = con.hooks.player_tracking_range
+                self.player_hot[slot].has_extra_chunks = not con.hooks.extra_chunks.is_empty()
                 return
             }
         }
@@ -33547,6 +33554,8 @@ impl Network {
                     by: i32.saturate(con.player.y.floor()),
                     bz: i32.saturate(con.player.z.floor()),
                     entered: con.player.entered,
+                    player_tracking_range: con.hooks.player_tracking_range,
+                    has_extra_chunks: not con.hooks.extra_chunks.is_empty(),
                 }
             }
         }
@@ -42897,6 +42906,7 @@ impl Network {
         con.player.vz = velocity.2
         self.level_info(mut con)
         con.player.sender = ChunkSender.with_rate(self.world.settings.chunk_send_cap, self.world.settings.chunk_send_multiplier, self.world.settings.chunk_send_boost).in_batches(self.world.settings.chunk_send_batches)
+        con.hooks.extra_chunks.clear()
         if not con.player.removed { self.track(mut con, true) }
         let d = con.player.dim
         var es = self.take_entities(d)
@@ -56610,6 +56620,7 @@ impl Network {
             con.visibility.clear()
             con.visibility_applied = con.visibility.revision
             con.visibility_inflight = 0
+            con.hooks.extra_chunks.clear()
         }
         con.player.dim = to
         if from != to and not self.left_levels.contains(from) {
@@ -56936,7 +56947,7 @@ impl Network {
                 self.send(mut con, ClientboundRemoveEntities { entity_ids: gone }, State.Play)
             }
         }
-        if (sent or (near and not pending)) and alive {
+        if (sent or (near and not pending)) and alive and not con.hooks.extra_chunks.contains(c.pack()) {
             self.send(mut con, ClientboundForgetLevelChunk { pos: c }, State.Play)
         }
     }
@@ -85833,7 +85844,7 @@ impl Network {
             if let cx_eb_65439 = self.entities[d] {
                 let es_ref = cx_eb_65439.value else panic("empty es")
                 has_riders = es_ref.list.has_any_riders()
-                if self.group_ranges.is_empty() and self.opening.is_empty() and self.pairs_held != some(d) {
+                if self.group_ranges.is_empty() and self.opening.is_empty() and self.pairs_held != some(d) and not self.has_custom_tracking {
                     can_fast = true
                 }
             }
@@ -88938,11 +88949,21 @@ impl Network {
         let dx = con.player.x - x
         let dz = con.player.z - z
         let base_reach = if self.group_ranges.is_empty() { tr.reach() } else { tr.reach().max(self.group_range(tr.id)) }
-        let range = f64(min(self.world.settings.entity_broadcast_range_percentage * (base_reach * 16) / 100, con.player.view * 16))
+        let vanilla_range = min(self.world.settings.entity_broadcast_range_percentage * (base_reach * 16) / 100, con.player.view * 16)
+        let chunk = ChunkPos.containing(x, z)
+        let custom_player = con.hooks.player_tracking_range > 0 and self.slot_of_entity(tr.id) != none
+        let extra_chunk = not con.hooks.extra_chunks.is_empty() and con.hooks.extra_chunks.contains(chunk.pack())
+        var effective_range = vanilla_range
+        if custom_player {
+            effective_range = vanilla_range.max(con.hooks.player_tracking_range)
+        } else if extra_chunk {
+            let cap = if con.hooks.player_tracking_range > 0 { con.hooks.player_tracking_range } else { 1024 }
+            effective_range = vanilla_range.max(cap)
+        }
+        let range = f64(effective_range)
         if not (dx * dx + dz * dz <= range * range) {
             return false
         }
-        let chunk = ChunkPos.containing(x, z)
         let d = con.player.dim
         if not self.levels[d].accessible(chunk) {
             return false
@@ -88952,6 +88973,9 @@ impl Network {
             if self.coming_full != some((d, k)) and self.chunk_opening(d, k) {
                 return false
             }
+        }
+        if custom_player {
+            return true
         }
         return self.chunk_tracked(con, chunk)
     }
@@ -88990,9 +89014,17 @@ impl Network {
                 let scaled_reach = self.world.settings.entity_broadcast_range_percentage * (base_reach * 16) / 100
                 let dx = vh.x - th.x
                 let dz = vh.z - th.z
-                let range = f64(min(scaled_reach, vh.view * 16))
-                if dx * dx + dz * dz <= range * range {
-                    visible = in_view(ChunkPos { x: vh.sender_cx, z: vh.sender_cz }, vh.sender_view, ec.x, ec.z)
+                let vanilla_range = min(scaled_reach, vh.view * 16)
+                if vh.player_tracking_range > 0 {
+                    let range = f64(vanilla_range.max(vh.player_tracking_range))
+                    if dx * dx + dz * dz <= range * range {
+                        visible = true
+                    }
+                } else {
+                    let range = f64(vanilla_range)
+                    if dx * dx + dz * dz <= range * range {
+                        visible = in_view(ChunkPos { x: vh.sender_cx, z: vh.sender_cz }, vh.sender_view, ec.x, ec.z)
+                    }
                 }
             }
         }
@@ -89045,6 +89077,9 @@ impl Network {
     // still waits in vanilla's, where it counts here. Past where tickets reach, a chunk counts
     // once it's sent.
     fn chunk_tracked(self, con: Connection, pos: ChunkPos) -> bool {
+        if not con.hooks.extra_chunks.is_empty() and con.hooks.extra_chunks.contains(pos.pack()) {
+            return true
+        }
         if con.player.sender.has(pos) {
             return true
         }
@@ -101103,11 +101138,15 @@ impl Network {
                     if let cx_cb_add = self.connections[slot] {
                         let c_ref = cx_cb_add.value else panic("empty conn")
                         if in_world(c_ref) {
-                            let dx = c_ref.player.x - ex
-                            let dz = c_ref.player.z - ez
-                            let range = f64(min(scaled_reach, c_ref.player.view * 16))
-                            if dx * dx + dz * dz <= range * range and self.chunk_tracked(c_ref, ec) {
-                                will_see = true
+                            if self.has_custom_tracking {
+                                will_see = self.in_sight(tr, ex, ez, c_ref)
+                            } else {
+                                let dx = c_ref.player.x - ex
+                                let dz = c_ref.player.z - ez
+                                let range = f64(min(scaled_reach, c_ref.player.view * 16))
+                                if dx * dx + dz * dz <= range * range and self.chunk_tracked(c_ref, ec) {
+                                    will_see = true
+                                }
                             }
                         }
                     }
@@ -181552,6 +181591,35 @@ impl HostV1 for LentServer {
         unsafe { _ = n.into_ptr() }
         return status
     }
+
+    fn live_chunk_stream(mut self, ctx: CtxToken, world: AbiHandle, player: AbiHandle, chunk_x: i32, chunk_z: i32) -> i32 {
+        var n = unsafe { network_at(self.at) }
+        let status = n.value.on_live_chunk_stream(world, player, chunk_x, chunk_z)
+        unsafe { _ = n.into_ptr() }
+        return status
+    }
+
+    fn live_chunk_unstream(mut self, ctx: CtxToken, world: AbiHandle, player: AbiHandle, chunk_x: i32, chunk_z: i32) -> i32 {
+        var n = unsafe { network_at(self.at) }
+        let status = n.value.on_live_chunk_unstream(world, player, chunk_x, chunk_z)
+        unsafe { _ = n.into_ptr() }
+        return status
+    }
+
+    fn live_player_tracking_range(mut self, ctx: CtxToken, player: AbiHandle, blocks: i32) -> i32 {
+        var n = unsafe { network_at(self.at) }
+        let status = n.value.on_live_player_tracking_range(player, blocks)
+        unsafe { _ = n.into_ptr() }
+        return status
+    }
+
+    fn live_block_update_player(mut self, ctx: CtxToken, world: AbiHandle, player: AbiHandle, x: i32, y: i32, z: i32) -> i32 {
+        if off_world(x, y, z) { return STATUS_BAD_ARGUMENT }
+        var n = unsafe { network_at(self.at) }
+        let status = n.value.on_live_block_update_player(world, player, x, y, z)
+        unsafe { _ = n.into_ptr() }
+        return status
+    }
 }
 
 // A nameless binary NBT compound a live instance gave, none for no bytes, or the status of what's
@@ -185191,6 +185259,131 @@ impl Network {
         return STATUS_OK
     }
 
+    fn refresh_custom_tracking(mut self) {
+        var any = false
+        for slot in 0..self.connections.len() {
+            let held = self.connections[slot] else continue
+            let c = held.value else continue
+            if c.hooks.player_tracking_range > 0 or not c.hooks.extra_chunks.is_empty() {
+                any = true
+                break
+            }
+        }
+        self.has_custom_tracking = any
+    }
+
+    fn entities_available(self, d: usize) -> bool {
+        if d >= self.entities.len() { return false }
+        let bx = self.entities[d] else return false
+        return bx.value != none
+    }
+
+    fn on_live_chunk_stream(mut self, world: AbiHandle, player: AbiHandle, chunk_x: i32, chunk_z: i32) -> i32 {
+        let d = self.live_world(world.raw) else return STATUS_STALE_HANDLE
+        let slot = self.plugin_slot(player.raw) else return STATUS_STALE_HANDLE
+        if chunk_x < -2000000 or chunk_x > 2000000 or chunk_z < -2000000 or chunk_z > 2000000 { return STATUS_BAD_ARGUMENT }
+        let pos = ChunkPos { x: chunk_x, z: chunk_z }
+        var con = self.take_conn(slot) else return STATUS_STALE_HANDLE
+        if not in_world(con) or con.closing or con.gone or con.player.dim != d {
+            self.put_conn(slot, con)
+            return STATUS_BAD_ARGUMENT
+        }
+        if not self.levels[d].full(pos) {
+            if not self.read_now(d, pos) {
+                self.put_conn(slot, con)
+                return STATUS_NOT_FOUND
+            }
+        }
+        let key = pos.pack()
+        con.hooks.extra_chunks.insert(key, true)
+        self.has_custom_tracking = true
+        let keep = self.wanted(d, pos)
+        let pkt = self.levels[d].packet(pos, self.world.dims[d].ground, keep)
+        var status = STATUS_OK
+        match pkt {
+            ChunkPacket.Plain(p) => self.send_bytes(mut con, p),
+            ChunkPacket.Shared { packet, .. } => self.send_bytes(mut con, packet),
+            ChunkPacket.Compressed { body, threshold, packet } => {
+                match plain_chunk(body, threshold, packet) {
+                    ok(p) => self.send_bytes(mut con, p),
+                    err(_) => { status = STATUS_INTERNAL },
+                }
+            },
+            ChunkPacket.CompressedShared { body, threshold, packet } => {
+                match plain_chunk(body.value.copy(), threshold, packet) {
+                    ok(p) => self.send_bytes(mut con, p),
+                    err(_) => { status = STATUS_INTERNAL },
+                }
+            },
+            ChunkPacket.Pending(pending) => con.out.chunk_pending(pending),
+            ChunkPacket.PendingRef(pending) => con.out.chunk_pending_ref(pending),
+            ChunkPacket.PendingShared { pending, key: pkey, version } => con.out.chunk_shared(pending, pkey, version),
+        }
+        if status == STATUS_OK and self.entities_available(d) {
+            self.items_see(mut con, false)
+        }
+        self.put_conn(slot, con)
+        return status
+    }
+
+    fn on_live_chunk_unstream(mut self, world: AbiHandle, player: AbiHandle, chunk_x: i32, chunk_z: i32) -> i32 {
+        let d = self.live_world(world.raw) else return STATUS_STALE_HANDLE
+        let slot = self.plugin_slot(player.raw) else return STATUS_STALE_HANDLE
+        if chunk_x < -2000000 or chunk_x > 2000000 or chunk_z < -2000000 or chunk_z > 2000000 { return STATUS_BAD_ARGUMENT }
+        let pos = ChunkPos { x: chunk_x, z: chunk_z }
+        let key = pos.pack()
+        var con = self.take_conn(slot) else return STATUS_STALE_HANDLE
+        let was_pinned = con.hooks.extra_chunks.remove(key) != none
+        if was_pinned and in_world(con) and not con.closing and not con.gone and con.player.dim == d {
+            if self.entities_available(d) {
+                self.items_see(mut con, false)
+            }
+            let alive = not con.player.removed and con.player.entity_data.float(HEALTH) > 0.0f32
+            if alive and not con.player.sender.has(pos) and not con.player.sender.sees(pos) {
+                self.send(mut con, ClientboundForgetLevelChunk { pos: pos }, State.Play)
+            }
+        }
+        self.put_conn(slot, con)
+        if was_pinned {
+            self.refresh_custom_tracking()
+        }
+        return STATUS_OK
+    }
+
+    fn on_live_player_tracking_range(mut self, player: AbiHandle, blocks: i32) -> i32 {
+        if blocks < 0 or blocks > 4096 { return STATUS_BAD_ARGUMENT }
+        let slot = self.plugin_slot(player.raw) else return STATUS_STALE_HANDLE
+        var con = self.take_conn(slot) else return STATUS_STALE_HANDLE
+        con.hooks.player_tracking_range = blocks
+        if blocks > 0 {
+            self.has_custom_tracking = true
+        }
+        let d = con.player.dim
+        let refresh_see = in_world(con) and not con.closing and not con.gone and self.entities_available(d)
+        if refresh_see {
+            self.items_see(mut con, false)
+        }
+        self.put_conn(slot, con)
+        if blocks == 0 {
+            self.refresh_custom_tracking()
+        }
+        return STATUS_OK
+    }
+
+    fn on_live_block_update_player(mut self, world: AbiHandle, player: AbiHandle, x: i32, y: i32, z: i32) -> i32 {
+        let d = self.live_world(world.raw) else return STATUS_STALE_HANDLE
+        let slot = self.plugin_slot(player.raw) else return STATUS_STALE_HANDLE
+        let state = self.levels[d].read_block(x, y, z) else return STATUS_NOT_FOUND
+        var con = self.take_conn(slot) else return STATUS_STALE_HANDLE
+        if not in_world(con) or con.closing or con.gone or con.player.dim != d {
+            self.put_conn(slot, con)
+            return STATUS_BAD_ARGUMENT
+        }
+        self.send(mut con, ClientboundBlockUpdate { pos: BlockPos { x: x, y: y, z: z }, state: i32.wrap(state) }, State.Play)
+        self.put_conn(slot, con)
+        return STATUS_OK
+    }
+
     fn on_live_explode(mut self, world: AbiHandle, at: AbiVec3, power: f32, fire: bool, blocks: u32, source: AbiHandle, damage: String) -> i32 {
         let d = self.live_world(world.raw) else return STATUS_STALE_HANDLE
         let (by, by_gone) = self.live_picked_or(source.raw)
@@ -187143,3 +187336,67 @@ fn signed_argument_panics_are_contained() {
     }
     server.put_conn(slot, con)
 }
+
+@test
+fn abi_127_horizon_hooks_work() {
+    let (made, c, _) = connected_server(Net.new()!)
+    var server = made
+    let slot = c.slot()
+    var con = server.take_conn(slot)!
+    con.phase = Phase.Play
+    con.outbound = State.Play
+    con.player.joined = 1
+    con.player.dim = 0
+    con.player.view = 4
+    con.player.x = 0.0
+    con.player.y = 64.0
+    con.player.z = 0.0
+    con.player.entity_id = 100
+    let player_h = AbiHandle { raw: plugin_player(con) }
+    server.put_conn(slot, con)
+    let world_h = AbiHandle { raw: server.plugin_world_handle(0) }
+
+    // 1. Remote chunk (30, 30) is outside view=4 and initially not tracked.
+    let far = ChunkPos { x: 30, z: 30 }
+    assert(not server.chunk_tracked(server.connections[slot]!.value!, far), "far chunk should not be tracked initially")
+    assert(not server.has_custom_tracking, "custom tracking should start false")
+
+    // 2. live_chunk_stream loads, pins, and streams the remote chunk.
+    let st_stream = server.on_live_chunk_stream(world_h, player_h, 30, 30)
+    assert(st_stream == STATUS_OK, "live_chunk_stream failed: {st_stream}")
+    assert(server.has_custom_tracking, "custom tracking should be true after stream")
+    assert(server.chunk_tracked(server.connections[slot]!.value!, far), "far chunk should be tracked after stream")
+
+    // 3. Normal forget must NOT drop a pinned extra chunk.
+    var con_f = server.take_conn(slot)!
+    server.forget(mut con_f, far)
+    assert(con_f.hooks.extra_chunks.contains(far.pack()), "forget must keep pinned extra chunk")
+    server.put_conn(slot, con_f)
+    assert(server.chunk_tracked(server.connections[slot]!.value!, far), "far chunk should remain tracked after forget")
+
+    // 4. live_block_update_player succeeds on a block inside the remote chunk.
+    let st_blk = server.on_live_block_update_player(world_h, player_h, 30 * 16 + 4, 64, 30 * 16 + 4)
+    assert(st_blk == STATUS_OK, "live_block_update_player failed: {st_blk}")
+
+    // 5. live_chunk_unstream unpins the chunk and restores custom tracking state.
+    let st_unstream = server.on_live_chunk_unstream(world_h, player_h, 30, 30)
+    assert(st_unstream == STATUS_OK, "live_chunk_unstream failed: {st_unstream}")
+    assert(not server.chunk_tracked(server.connections[slot]!.value!, far), "far chunk should be untracked after unstream")
+    assert(not server.has_custom_tracking, "custom tracking should reset when no overrides remain")
+
+    // 6. live_player_tracking_range validates bounds and updates ConnHooks + PlayerHot.
+    assert(server.on_live_player_tracking_range(player_h, -1) == STATUS_BAD_ARGUMENT, "negative range rejected")
+    assert(server.on_live_player_tracking_range(player_h, 5000) == STATUS_BAD_ARGUMENT, "excessive range rejected")
+    let st_rng = server.on_live_player_tracking_range(player_h, 896)
+    assert(st_rng == STATUS_OK, "live_player_tracking_range(896) failed: {st_rng}")
+    assert(server.has_custom_tracking, "custom tracking should be true with tracking range 896")
+    assert(server.connections[slot]!.value!.hooks.player_tracking_range == 896, "hooks range mismatch")
+    assert(server.player_hot[slot].player_tracking_range == 896, "PlayerHot range mismatch")
+
+    let st_rst = server.on_live_player_tracking_range(player_h, 0)
+    assert(st_rst == STATUS_OK, "live_player_tracking_range(0) failed: {st_rst}")
+    assert(not server.has_custom_tracking, "custom tracking should reset after range=0")
+    assert(server.player_hot[slot].player_tracking_range == 0, "PlayerHot range reset mismatch")
+    end_server(server)
+}
+

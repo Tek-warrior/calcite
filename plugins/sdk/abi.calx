@@ -21,7 +21,7 @@ const FRAME_DIRECTION_CLOSED: u64 = 2
 /// anything else and refuses another major version (D35).
 @export_c("calcite_v1_plugin_abi")
 fn plugin_abi() -> u32 {
-    return 0x1001a
+    return 0x1001b
 }
 
 /// A native translator's state, owned by one claimed connection. The SDK calls the
@@ -6155,4 +6155,47 @@ extern "C" fn calcite_v1_connection_resend_chunk(ctx: u64, connection: u64, chun
 /// `stale_handle` for another connection.
 pub fn connection_resend_chunk(ctx: u64, connection: u64, chunk_x: i32, chunk_z: i32) -> i32 {
     return unsafe { calcite_v1_connection_resend_chunk(ctx, connection, chunk_x, chunk_z) }
+}
+
+/// The raw import of `live_chunk_stream`.
+@import_module("calcite_v1", "live_chunk_stream")
+extern "C" fn calcite_v1_live_chunk_stream(ctx: u64, world: u64, player: u64, chunk_x: i32, chunk_z: i32) -> i32
+
+/// Loads a chunk if needed, pins it as an extra streamed chunk for a player, and sends its
+/// `level_chunk_with_light` packet directly to that player even when it lies outside their normal
+/// view distance. While pinned, normal chunk-view unloading does not send `forget_level_chunk` for
+/// it and `live_chunk_watchers` includes the player.
+pub fn live_chunk_stream(ctx: u64, world: u64, player: u64, chunk_x: i32, chunk_z: i32) -> i32 {
+    return unsafe { calcite_v1_live_chunk_stream(ctx, world, player, chunk_x, chunk_z) }
+}
+
+/// The raw import of `live_chunk_unstream`.
+@import_module("calcite_v1", "live_chunk_unstream")
+extern "C" fn calcite_v1_live_chunk_unstream(ctx: u64, world: u64, player: u64, chunk_x: i32, chunk_z: i32) -> i32
+
+/// Unpins an extra streamed chunk for a player and sends `forget_level_chunk` if the chunk is
+/// outside the player's normal view distance.
+pub fn live_chunk_unstream(ctx: u64, world: u64, player: u64, chunk_x: i32, chunk_z: i32) -> i32 {
+    return unsafe { calcite_v1_live_chunk_unstream(ctx, world, player, chunk_x, chunk_z) }
+}
+
+/// The raw import of `live_player_tracking_range`.
+@import_module("calcite_v1", "live_player_tracking_range")
+extern "C" fn calcite_v1_live_player_tracking_range(ctx: u64, player: u64, blocks: i32) -> i32
+
+/// Sets an extended per-player tracking range override in blocks (0 restores vanilla range, up to
+/// 4096). Allows the player to track distant players beyond normal view distance and entities
+/// inside their extra streamed chunks.
+pub fn live_player_tracking_range(ctx: u64, player: u64, blocks: i32) -> i32 {
+    return unsafe { calcite_v1_live_player_tracking_range(ctx, player, blocks) }
+}
+
+/// The raw import of `live_block_update_player`.
+@import_module("calcite_v1", "live_block_update_player")
+extern "C" fn calcite_v1_live_block_update_player(ctx: u64, world: u64, player: u64, x: i32, y: i32, z: i32) -> i32
+
+/// Sends a single `block_update` packet with the live block state at `(x, y, z)` directly to one
+/// player, including for blocks inside extra streamed chunks.
+pub fn live_block_update_player(ctx: u64, world: u64, player: u64, x: i32, y: i32, z: i32) -> i32 {
+    return unsafe { calcite_v1_live_block_update_player(ctx, world, player, x, y, z) }
 }

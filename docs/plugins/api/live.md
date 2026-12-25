@@ -2385,3 +2385,86 @@ int32_t calcite_v1_live_guarded(uint64_t ctx, uint64_t world, int32_t x, int32_t
 | `z` | `i32` | Z. |
 
 Result: `u32`. 0 where no guard keeps the plugin from changing anything in the world, so it needn't ask about other positions before its next call; 1 where one does, but not here; 2 where one does here.
+
+## live_chunk_stream
+
+Loads a chunk if needed, pins it as an extra streamed chunk for a player, and sends its `level_chunk_with_light` packet directly to that player even when it lies outside their normal view distance. While pinned, normal chunk-view unloading does not send `forget_level_chunk` for it and `live_chunk_watchers` includes the player.
+
+| ID | Since | Scopes | Capability | Feature | API |
+| --- | --- | --- | --- | --- | --- |
+| 427 | 1.27 | live | `live` | `live` | version-resilient |
+
+```c
+int32_t calcite_v1_live_chunk_stream(uint64_t ctx, uint64_t world, uint64_t player, int32_t chunk_x, int32_t chunk_z);
+```
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | The world containing the chunk. |
+| `player` | [`handle:player`](README.md#handles) | The online player to stream the chunk to. |
+| `chunk_x` | `i32` | The chunk's X coordinate. |
+| `chunk_z` | `i32` | The chunk's Z coordinate. |
+
+Returns 0 on success.
+
+## live_chunk_unstream
+
+Unpins an extra streamed chunk for a player and sends `forget_level_chunk` if the chunk is outside the player's normal view distance.
+
+| ID | Since | Scopes | Capability | Feature | API |
+| --- | --- | --- | --- | --- | --- |
+| 428 | 1.27 | live | `live` | `live` | version-resilient |
+
+```c
+int32_t calcite_v1_live_chunk_unstream(uint64_t ctx, uint64_t world, uint64_t player, int32_t chunk_x, int32_t chunk_z);
+```
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | The world containing the chunk. |
+| `player` | [`handle:player`](README.md#handles) | The online player to unstream the chunk from. |
+| `chunk_x` | `i32` | The chunk's X coordinate. |
+| `chunk_z` | `i32` | The chunk's Z coordinate. |
+
+Returns 0 on success.
+
+## live_player_tracking_range
+
+Sets an extended per-player tracking range override in blocks (0 restores vanilla range, up to 4096). Allows the player to track distant players beyond normal view distance and entities inside their extra streamed chunks.
+
+| ID | Since | Scopes | Capability | Feature | API |
+| --- | --- | --- | --- | --- | --- |
+| 429 | 1.27 | live | `live` | `live` | version-resilient |
+
+```c
+int32_t calcite_v1_live_player_tracking_range(uint64_t ctx, uint64_t player, int32_t blocks);
+```
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `player` | [`handle:player`](README.md#handles) | The online player whose tracking range is updated. |
+| `blocks` | `i32` | Maximum tracking distance in blocks, or 0 for vanilla default. |
+
+Returns 0 on success.
+
+## live_block_update_player
+
+Sends a single `block_update` packet with the live block state at `(x, y, z)` directly to one player, including for blocks inside extra streamed chunks.
+
+| ID | Since | Scopes | Capability | Feature | API |
+| --- | --- | --- | --- | --- | --- |
+| 430 | 1.27 | live | `live` | `live` | version-resilient |
+
+```c
+int32_t calcite_v1_live_block_update_player(uint64_t ctx, uint64_t world, uint64_t player, int32_t x, int32_t y, int32_t z);
+```
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | The world containing the block. |
+| `player` | [`handle:player`](README.md#handles) | The online player to send the block update to. |
+| `x` | `i32` | Block X coordinate. |
+| `y` | `i32` | Block Y coordinate. |
+| `z` | `i32` | Block Z coordinate. |
+
+Returns 0 on success.

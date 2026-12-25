@@ -12,7 +12,7 @@
 [abi]
 name = "calcite_v1"
 major = 1
-minor = 26
+minor = 27
 import_module = "calcite_v1"
 c_prefix = "calcite_v1_"
 plugin_event_base = 65536
@@ -8483,6 +8483,69 @@ params = [
     { name = "connection", type = "handle:connection", doc = "The current connection, claimed by this plugin." },
     { name = "chunk_x", type = "i32", doc = "The chunk's X coordinate, the block X divided by 16 and rounded down." },
     { name = "chunk_z", type = "i32", doc = "The chunk's Z coordinate." },
+]
+
+[[function]]
+id = 427
+name = "live_chunk_stream"
+group = "live"
+scopes = ["live"]
+feature = "live"
+capability = "live"
+since = "1.27"
+doc = "Loads a chunk if needed, pins it as an extra streamed chunk for a player, and sends its `level_chunk_with_light` packet directly to that player even when it lies outside their normal view distance. While pinned, normal chunk-view unloading does not send `forget_level_chunk` for it and `live_chunk_watchers` includes the player."
+params = [
+    { name = "world", type = "handle:world", doc = "The world containing the chunk." },
+    { name = "player", type = "handle:player", doc = "The online player to stream the chunk to." },
+    { name = "chunk_x", type = "i32", doc = "The chunk's X coordinate." },
+    { name = "chunk_z", type = "i32", doc = "The chunk's Z coordinate." },
+]
+
+[[function]]
+id = 428
+name = "live_chunk_unstream"
+group = "live"
+scopes = ["live"]
+feature = "live"
+capability = "live"
+since = "1.27"
+doc = "Unpins an extra streamed chunk for a player and sends `forget_level_chunk` if the chunk is outside the player's normal view distance."
+params = [
+    { name = "world", type = "handle:world", doc = "The world containing the chunk." },
+    { name = "player", type = "handle:player", doc = "The online player to unstream the chunk from." },
+    { name = "chunk_x", type = "i32", doc = "The chunk's X coordinate." },
+    { name = "chunk_z", type = "i32", doc = "The chunk's Z coordinate." },
+]
+
+[[function]]
+id = 429
+name = "live_player_tracking_range"
+group = "live"
+scopes = ["live"]
+feature = "live"
+capability = "live"
+since = "1.27"
+doc = "Sets an extended per-player tracking range override in blocks (0 restores vanilla range, up to 4096). Allows the player to track distant players beyond normal view distance and entities inside their extra streamed chunks."
+params = [
+    { name = "player", type = "handle:player", doc = "The online player whose tracking range is updated." },
+    { name = "blocks", type = "i32", doc = "Maximum tracking distance in blocks, or 0 for vanilla default." },
+]
+
+[[function]]
+id = 430
+name = "live_block_update_player"
+group = "live"
+scopes = ["live"]
+feature = "live"
+capability = "live"
+since = "1.27"
+doc = "Sends a single `block_update` packet with the live block state at `(x, y, z)` directly to one player, including for blocks inside extra streamed chunks."
+params = [
+    { name = "world", type = "handle:world", doc = "The world containing the block." },
+    { name = "player", type = "handle:player", doc = "The online player to send the block update to." },
+    { name = "x", type = "i32", doc = "Block X coordinate." },
+    { name = "y", type = "i32", doc = "Block Y coordinate." },
+    { name = "z", type = "i32", doc = "Block Z coordinate." },
 ]
 
 # Events. A handler gets its fields as an NBT compound keyed by field name (read with

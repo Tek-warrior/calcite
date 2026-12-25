@@ -2385,3 +2385,86 @@ int32_t calcite_v1_live_guarded(uint64_t ctx, uint64_t world, int32_t x, int32_t
 | `z` | `i32` | Z. |
 
 Resultat: `u32`. 0 när inget skydd hindrar pluginen från att ändra något i världen, så att den inte behöver fråga om andra positioner före sitt nästa anrop; 1 när något gör det, men inte här; 2 när något gör det här.
+
+## live_chunk_stream
+
+Laddar en chunk vid behov, fäster den som en extra strömmad chunk för en spelare och skickar dess `level_chunk_with_light`-paket direkt även utanför normal siktsträcka. Medan den är fäst skickar vanlig avlastning inte `forget_level_chunk`, och `live_chunk_watchers` inkluderar spelaren.
+
+| Id | Sedan | Omfång | Behörighet | Funktion | API |
+| --- | --- | --- | --- | --- | --- |
+| 427 | 1.27 | live | `live` | `live` | versionstålig |
+
+```c
+int32_t calcite_v1_live_chunk_stream(uint64_t ctx, uint64_t world, uint64_t player, int32_t chunk_x, int32_t chunk_z);
+```
+
+| Parameter | Typ | Beskrivning |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | Världen som innehåller chunken. |
+| `player` | [`handle:player`](README.md#handles) | Den anslutna spelaren som chunken strömmas till. |
+| `chunk_x` | `i32` | Chunkens X-koordinat. |
+| `chunk_z` | `i32` | Chunkens Z-koordinat. |
+
+Returnerar 0 vid framgång.
+
+## live_chunk_unstream
+
+Lossar en extra strömmad chunk för en spelare och skickar `forget_level_chunk` om chunken ligger utanför spelarens normala siktsträcka.
+
+| Id | Sedan | Omfång | Behörighet | Funktion | API |
+| --- | --- | --- | --- | --- | --- |
+| 428 | 1.27 | live | `live` | `live` | versionstålig |
+
+```c
+int32_t calcite_v1_live_chunk_unstream(uint64_t ctx, uint64_t world, uint64_t player, int32_t chunk_x, int32_t chunk_z);
+```
+
+| Parameter | Typ | Beskrivning |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | Världen som innehåller chunken. |
+| `player` | [`handle:player`](README.md#handles) | Den anslutna spelaren som chunken tas bort från. |
+| `chunk_x` | `i32` | Chunkens X-koordinat. |
+| `chunk_z` | `i32` | Chunkens Z-koordinat. |
+
+Returnerar 0 vid framgång.
+
+## live_player_tracking_range
+
+Anger en utökad spårningsräckvidd i block för en spelare (0 återställer standarden, upp till 4096). Gör att spelaren kan spåra avlägsna spelare bortom normal siktsträcka och entiteter i sina extra strömmade chunks.
+
+| Id | Sedan | Omfång | Behörighet | Funktion | API |
+| --- | --- | --- | --- | --- | --- |
+| 429 | 1.27 | live | `live` | `live` | versionstålig |
+
+```c
+int32_t calcite_v1_live_player_tracking_range(uint64_t ctx, uint64_t player, int32_t blocks);
+```
+
+| Parameter | Typ | Beskrivning |
+| --- | --- | --- |
+| `player` | [`handle:player`](README.md#handles) | Den anslutna spelaren vars spårningsräckvidd uppdateras. |
+| `blocks` | `i32` | Maximal spårningssträcka i block, eller 0 för standardvärde. |
+
+Returnerar 0 vid framgång.
+
+## live_block_update_player
+
+Skickar ett enskilt `block_update`-paket med aktuellt blocktillstånd vid `(x, y, z)` direkt till en spelare, inklusive för block i extra strömmade chunks.
+
+| Id | Sedan | Omfång | Behörighet | Funktion | API |
+| --- | --- | --- | --- | --- | --- |
+| 430 | 1.27 | live | `live` | `live` | versionstålig |
+
+```c
+int32_t calcite_v1_live_block_update_player(uint64_t ctx, uint64_t world, uint64_t player, int32_t x, int32_t y, int32_t z);
+```
+
+| Parameter | Typ | Beskrivning |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | Världen som innehåller blocket. |
+| `player` | [`handle:player`](README.md#handles) | Den anslutna spelaren som får blockuppdateringen. |
+| `x` | `i32` | Blockets X-koordinat. |
+| `y` | `i32` | Blockets Y-koordinat. |
+| `z` | `i32` | Blockets Z-koordinat. |
+
+Returnerar 0 vid framgång.

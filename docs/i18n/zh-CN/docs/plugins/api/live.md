@@ -2385,3 +2385,86 @@ int32_t calcite_v1_live_guarded(uint64_t ctx, uint64_t world, int32_t x, int32_t
 | `z` | `i32` | Z 坐标。 |
 
 结果： `u32`. 0 表示该世界中没有任何防护阻止插件更改，因此在下一次被调用之前无需再询问其他位置；1 表示别处有，但此处没有；2 表示此处有。
+
+## live_chunk_stream
+
+按需加载指定区块，将其固定为玩家的额外流式区块，并直接向该玩家发送 `level_chunk_with_light` 数据包，即使其位于普通视距之外。固定期间，常规视距卸载不会发送 `forget_level_chunk`，且 `live_chunk_watchers` 会包含该玩家。
+
+| ID | 引入版本 | 作用域 | 能力 | 特性 | API |
+| --- | --- | --- | --- | --- | --- |
+| 427 | 1.27 | live | `live` | `live` | 不绑定协议版本 |
+
+```c
+int32_t calcite_v1_live_chunk_stream(uint64_t ctx, uint64_t world, uint64_t player, int32_t chunk_x, int32_t chunk_z);
+```
+
+| 参数 | 类型 | 说明 |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | 包含该区块的世界。 |
+| `player` | [`handle:player`](README.md#handles) | 接收该区块流的在线玩家。 |
+| `chunk_x` | `i32` | 区块的 X 坐标。 |
+| `chunk_z` | `i32` | 区块的 Z 坐标。 |
+
+成功时返回 0。
+
+## live_chunk_unstream
+
+取消固定玩家的额外流式区块；若该区块位于玩家普通视距之外，则发送 `forget_level_chunk`。
+
+| ID | 引入版本 | 作用域 | 能力 | 特性 | API |
+| --- | --- | --- | --- | --- | --- |
+| 428 | 1.27 | live | `live` | `live` | 不绑定协议版本 |
+
+```c
+int32_t calcite_v1_live_chunk_unstream(uint64_t ctx, uint64_t world, uint64_t player, int32_t chunk_x, int32_t chunk_z);
+```
+
+| 参数 | 类型 | 说明 |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | 包含该区块的世界。 |
+| `player` | [`handle:player`](README.md#handles) | 取消接收该区块流的在线玩家。 |
+| `chunk_x` | `i32` | 区块的 X 坐标。 |
+| `chunk_z` | `i32` | 区块的 Z 坐标。 |
+
+成功时返回 0。
+
+## live_player_tracking_range
+
+为单个玩家设置扩展的追踪距离上限（单位为方块，0 恢复原版默认，上限 4096），允许其追踪超出普通视距的远距离玩家以及额外流式区块内的实体。
+
+| ID | 引入版本 | 作用域 | 能力 | 特性 | API |
+| --- | --- | --- | --- | --- | --- |
+| 429 | 1.27 | live | `live` | `live` | 不绑定协议版本 |
+
+```c
+int32_t calcite_v1_live_player_tracking_range(uint64_t ctx, uint64_t player, int32_t blocks);
+```
+
+| 参数 | 类型 | 说明 |
+| --- | --- | --- |
+| `player` | [`handle:player`](README.md#handles) | 要更新追踪距离的在线玩家。 |
+| `blocks` | `i32` | 最大追踪距离（方块数），设为 0 恢复默认。 |
+
+成功时返回 0。
+
+## live_block_update_player
+
+直接向单个玩家发送一条包含 `(x, y, z)` 处当前方块状态的 `block_update` 数据包，同样适用于额外流式区块中的方块。
+
+| ID | 引入版本 | 作用域 | 能力 | 特性 | API |
+| --- | --- | --- | --- | --- | --- |
+| 430 | 1.27 | live | `live` | `live` | 不绑定协议版本 |
+
+```c
+int32_t calcite_v1_live_block_update_player(uint64_t ctx, uint64_t world, uint64_t player, int32_t x, int32_t y, int32_t z);
+```
+
+| 参数 | 类型 | 说明 |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | 包含该方块的世界。 |
+| `player` | [`handle:player`](README.md#handles) | 接收方块更新的在线玩家。 |
+| `x` | `i32` | 方块的 X 坐标。 |
+| `y` | `i32` | 方块的 Y 坐标。 |
+| `z` | `i32` | 方块的 Z 坐标。 |
+
+成功时返回 0。

@@ -2385,3 +2385,86 @@ int32_t calcite_v1_live_guarded(uint64_t ctx, uint64_t world, int32_t x, int32_t
 | `z` | `i32` | Z 座標。 |
 
 結果: `u32`. このワールドでプラグインの変更を妨げる保護がまったくなければ 0。その場合、次の呼び出しまでほかの位置を確認する必要はありません。どこかにはあるがここにはなければ 1、ここにあれば 2。
+
+## live_chunk_stream
+
+必要に応じてチャンクを読み込み、プレイヤーの追加配信チャンクとして固定したうえで、通常の描画距離外であっても `level_chunk_with_light` パケットを直接送信します。固定中は通常の視界外解放で `forget_level_chunk` が送られず、`live_chunk_watchers` にもそのプレイヤーが含まれます。
+
+| ID | 導入バージョン | スコープ | ケイパビリティ | 機能 | API |
+| --- | --- | --- | --- | --- | --- |
+| 427 | 1.27 | live | `live` | `live` | プロトコルバージョンに非依存 |
+
+```c
+int32_t calcite_v1_live_chunk_stream(uint64_t ctx, uint64_t world, uint64_t player, int32_t chunk_x, int32_t chunk_z);
+```
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | チャンクが存在するワールド。 |
+| `player` | [`handle:player`](README.md#handles) | チャンクを配信するオンラインプレイヤー。 |
+| `chunk_x` | `i32` | チャンクの X 座標。 |
+| `chunk_z` | `i32` | チャンクの Z 座標。 |
+
+成功時は 0 を返します。
+
+## live_chunk_unstream
+
+プレイヤーの追加配信チャンクの固定を解除し、通常の描画距離外であれば `forget_level_chunk` を送信します。
+
+| ID | 導入バージョン | スコープ | ケイパビリティ | 機能 | API |
+| --- | --- | --- | --- | --- | --- |
+| 428 | 1.27 | live | `live` | `live` | プロトコルバージョンに非依存 |
+
+```c
+int32_t calcite_v1_live_chunk_unstream(uint64_t ctx, uint64_t world, uint64_t player, int32_t chunk_x, int32_t chunk_z);
+```
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | チャンクが存在するワールド。 |
+| `player` | [`handle:player`](README.md#handles) | チャンク配信を解除するオンラインプレイヤー。 |
+| `chunk_x` | `i32` | チャンクの X 座標。 |
+| `chunk_z` | `i32` | チャンクの Z 座標。 |
+
+成功時は 0 を返します。
+
+## live_player_tracking_range
+
+プレイヤーごとのエンティティ追跡距離の上限をブロック単位で設定します（0 でバニラ既定値、最大 4096）。通常の描画距離外にいる遠距離プレイヤーや、追加配信チャンク内のエンティティを追跡できるようになります。
+
+| ID | 導入バージョン | スコープ | ケイパビリティ | 機能 | API |
+| --- | --- | --- | --- | --- | --- |
+| 429 | 1.27 | live | `live` | `live` | プロトコルバージョンに非依存 |
+
+```c
+int32_t calcite_v1_live_player_tracking_range(uint64_t ctx, uint64_t player, int32_t blocks);
+```
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `player` | [`handle:player`](README.md#handles) | 追跡距離を更新するオンラインプレイヤー。 |
+| `blocks` | `i32` | 最大追跡距離（ブロック数）。0 で既定値に戻します。 |
+
+成功時は 0 を返します。
+
+## live_block_update_player
+
+`(x, y, z)` の現在のブロック状態を含む単一の `block_update` パケットを 1 人のプレイヤーへ直接送信します。追加配信チャンク内のブロックにも使用できます。
+
+| ID | 導入バージョン | スコープ | ケイパビリティ | 機能 | API |
+| --- | --- | --- | --- | --- | --- |
+| 430 | 1.27 | live | `live` | `live` | プロトコルバージョンに非依存 |
+
+```c
+int32_t calcite_v1_live_block_update_player(uint64_t ctx, uint64_t world, uint64_t player, int32_t x, int32_t y, int32_t z);
+```
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | ブロックが存在するワールド。 |
+| `player` | [`handle:player`](README.md#handles) | ブロック更新を送信するオンラインプレイヤー。 |
+| `x` | `i32` | ブロックの X 座標。 |
+| `y` | `i32` | ブロックの Y 座標。 |
+| `z` | `i32` | ブロックの Z 座標。 |
+
+成功時は 0 を返します。

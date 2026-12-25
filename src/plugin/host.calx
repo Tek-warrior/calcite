@@ -10074,22 +10074,28 @@ fn fn_live(id: u32) -> bool {
 /// Runs ABI function `id` for the plugin whose `NativeCtx` is at the address `host`, with `ctx`
 /// and the call's arguments widened to `u64`: what the generated trampolines call. The context is
 /// borrowed from its box for the call and handed back, never freed here.
+extern "C" fn calcite_host_heap_enter() -> u64
+extern "C" fn calcite_host_heap_leave(prev: u64)
+
 pub fn route(host: u64, id: u32, ctx: u64, args: own List<u64>) -> i32 {
     if host == 0 {
         return STATUS_STALE_CONTEXT
     }
     unsafe {
+        let prev_heap = calcite_host_heap_enter()
         let cell: [u64; 1] = [host]
         var b = cell.as_ptr().cast<*NativeCtx>().read().to_box()
         let state = b.value.state
         if check_native_deadline(state) {
             _ = b.into_ptr()
             discard_native_args(args)
+            calcite_host_heap_leave(prev_heap)
             cx_fuel_out()
             return STATUS_BUDGET_EXCEEDED
         }
         let status = b.value.call(id, CtxToken { raw: ctx }, args)
         _ = b.into_ptr()
+        calcite_host_heap_leave(prev_heap)
         return status
     }
 }

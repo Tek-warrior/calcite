@@ -32,9 +32,9 @@ extern "C" {
 #endif
 
 #define CALCITE_V1_ABI_MAJOR 1u
-#define CALCITE_V1_ABI_MINOR 26u
-#define CALCITE_V1_ABI_VERSION 0x1001au
-#define CALCITE_V1_FN_COUNT 427u
+#define CALCITE_V1_ABI_MINOR 27u
+#define CALCITE_V1_ABI_VERSION 0x1001bu
+#define CALCITE_V1_FN_COUNT 431u
 #define CALCITE_V1_PLUGIN_EVENT_BASE 65536u
 
 /* The call succeeded. */
@@ -2292,6 +2292,10 @@ typedef struct CalciteHostV1 {
     int32_t (*player_move_by)(void* host, uint64_t ctx, uint64_t player, const uint8_t* by_ptr, size_t by_len);
     int32_t (*inventory_set_virtual_interactive)(void* host, uint64_t ctx, uint64_t inventory, uint64_t put, uint64_t take);
     int32_t (*connection_resend_chunk)(void* host, uint64_t ctx, uint64_t connection, int32_t chunk_x, int32_t chunk_z);
+    int32_t (*live_chunk_stream)(void* host, uint64_t ctx, uint64_t world, uint64_t player, int32_t chunk_x, int32_t chunk_z);
+    int32_t (*live_chunk_unstream)(void* host, uint64_t ctx, uint64_t world, uint64_t player, int32_t chunk_x, int32_t chunk_z);
+    int32_t (*live_player_tracking_range)(void* host, uint64_t ctx, uint64_t player, int32_t blocks);
+    int32_t (*live_block_update_player)(void* host, uint64_t ctx, uint64_t world, uint64_t player, int32_t x, int32_t y, int32_t z);
 } CalciteHostV1;
 
 /* The host's ABI version. A plugin built against a later minor version checks features before
@@ -4252,6 +4256,25 @@ CALCITE_V1_IMPORT("inventory_set_virtual_interactive") int32_t calcite_v1_invent
  * `stale_handle` for another connection. (ID 426)
  */
 CALCITE_V1_IMPORT("connection_resend_chunk") int32_t calcite_v1_connection_resend_chunk(uint64_t ctx, uint64_t connection, int32_t chunk_x, int32_t chunk_z);
+/* Loads a chunk if needed, pins it as an extra streamed chunk for a player, and sends its
+ * `level_chunk_with_light` packet directly to that player even when it lies outside their normal
+ * view distance. While pinned, normal chunk-view unloading does not send `forget_level_chunk` for
+ * it and `live_chunk_watchers` includes the player. (ID 427)
+ */
+CALCITE_V1_IMPORT("live_chunk_stream") int32_t calcite_v1_live_chunk_stream(uint64_t ctx, uint64_t world, uint64_t player, int32_t chunk_x, int32_t chunk_z);
+/* Unpins an extra streamed chunk for a player and sends `forget_level_chunk` if the chunk is
+ * outside the player's normal view distance. (ID 428)
+ */
+CALCITE_V1_IMPORT("live_chunk_unstream") int32_t calcite_v1_live_chunk_unstream(uint64_t ctx, uint64_t world, uint64_t player, int32_t chunk_x, int32_t chunk_z);
+/* Sets an extended per-player tracking range override in blocks (0 restores vanilla range, up to
+ * 4096). Allows the player to track distant players beyond normal view distance and entities
+ * inside their extra streamed chunks. (ID 429)
+ */
+CALCITE_V1_IMPORT("live_player_tracking_range") int32_t calcite_v1_live_player_tracking_range(uint64_t ctx, uint64_t player, int32_t blocks);
+/* Sends a single `block_update` packet with the live block state at `(x, y, z)` directly to one
+ * player, including for blocks inside extra streamed chunks. (ID 430)
+ */
+CALCITE_V1_IMPORT("live_block_update_player") int32_t calcite_v1_live_block_update_player(uint64_t ctx, uint64_t world, uint64_t player, int32_t x, int32_t y, int32_t z);
 
 /* Read before anything else. A plugin whose major version differs from the host's is refused with
  * a clear message (D35). Returns The ABI version the plugin was built against, as `major << 16 |

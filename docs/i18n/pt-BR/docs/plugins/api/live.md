@@ -2385,3 +2385,86 @@ int32_t calcite_v1_live_guarded(uint64_t ctx, uint64_t world, int32_t x, int32_t
 | `z` | `i32` | Coordenada Z. |
 
 Resultado: `u32`. 0 se nenhuma proteção impede o plugin de mudar algo no mundo, e então não é preciso perguntar por outras posições antes da próxima chamada; 1 se alguma impede, mas não aqui; 2 se alguma impede aqui.
+
+## live_chunk_stream
+
+Carrega um chunk se necessário, fixa-o como chunk adicional transmitido para um jogador e envia diretamente o pacote `level_chunk_with_light`, mesmo fora da distância de visão normal. Enquanto fixado, o descarregamento normal não envia `forget_level_chunk` e `live_chunk_watchers` inclui o jogador.
+
+| ID | Desde | Escopos | Capacidade | Recurso | API |
+| --- | --- | --- | --- | --- | --- |
+| 427 | 1.27 | live | `live` | `live` | independente da versão do protocolo |
+
+```c
+int32_t calcite_v1_live_chunk_stream(uint64_t ctx, uint64_t world, uint64_t player, int32_t chunk_x, int32_t chunk_z);
+```
+
+| Parâmetro | Tipo | Descrição |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | O mundo que contém o chunk. |
+| `player` | [`handle:player`](README.md#handles) | O jogador conectado para o qual o chunk é transmitido. |
+| `chunk_x` | `i32` | Coordenada X do chunk. |
+| `chunk_z` | `i32` | Coordenada Z do chunk. |
+
+Retorna 0 se a operação for bem-sucedida.
+
+## live_chunk_unstream
+
+Desafixa um chunk adicional transmitido para um jogador e envia `forget_level_chunk` se o chunk estiver fora da distância de visão normal do jogador.
+
+| ID | Desde | Escopos | Capacidade | Recurso | API |
+| --- | --- | --- | --- | --- | --- |
+| 428 | 1.27 | live | `live` | `live` | independente da versão do protocolo |
+
+```c
+int32_t calcite_v1_live_chunk_unstream(uint64_t ctx, uint64_t world, uint64_t player, int32_t chunk_x, int32_t chunk_z);
+```
+
+| Parâmetro | Tipo | Descrição |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | O mundo que contém o chunk. |
+| `player` | [`handle:player`](README.md#handles) | O jogador conectado do qual o chunk é removido. |
+| `chunk_x` | `i32` | Coordenada X do chunk. |
+| `chunk_z` | `i32` | Coordenada Z do chunk. |
+
+Retorna 0 se a operação for bem-sucedida.
+
+## live_player_tracking_range
+
+Define um alcance estendido de rastreamento em blocos para um jogador (0 restaura o padrão, até 4096). Permite rastrear jogadores distantes além da distância de visão normal e entidades dentro de seus chunks adicionais transmitidos.
+
+| ID | Desde | Escopos | Capacidade | Recurso | API |
+| --- | --- | --- | --- | --- | --- |
+| 429 | 1.27 | live | `live` | `live` | independente da versão do protocolo |
+
+```c
+int32_t calcite_v1_live_player_tracking_range(uint64_t ctx, uint64_t player, int32_t blocks);
+```
+
+| Parâmetro | Tipo | Descrição |
+| --- | --- | --- |
+| `player` | [`handle:player`](README.md#handles) | O jogador conectado cujo alcance de rastreamento é atualizado. |
+| `blocks` | `i32` | Distância máxima de rastreamento em blocos, ou 0 para o padrão. |
+
+Retorna 0 se a operação for bem-sucedida.
+
+## live_block_update_player
+
+Envia um único pacote `block_update` com o estado atual do bloco em `(x, y, z)` diretamente a um jogador, inclusive para blocos em chunks adicionais transmitidos.
+
+| ID | Desde | Escopos | Capacidade | Recurso | API |
+| --- | --- | --- | --- | --- | --- |
+| 430 | 1.27 | live | `live` | `live` | independente da versão do protocolo |
+
+```c
+int32_t calcite_v1_live_block_update_player(uint64_t ctx, uint64_t world, uint64_t player, int32_t x, int32_t y, int32_t z);
+```
+
+| Parâmetro | Tipo | Descrição |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | O mundo que contém o bloco. |
+| `player` | [`handle:player`](README.md#handles) | O jogador conectado que recebe a atualização do bloco. |
+| `x` | `i32` | Coordenada X do bloco. |
+| `y` | `i32` | Coordenada Y do bloco. |
+| `z` | `i32` | Coordenada Z do bloco. |
+
+Retorna 0 se a operação for bem-sucedida.

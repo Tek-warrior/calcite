@@ -3456,4 +3456,36 @@ int32_t calcite_v1_connection_resend_chunk(uint64_t ctx, uint64_t connection, in
     return t->connection_resend_chunk(t->host, ctx, connection, chunk_x, chunk_z);
 }
 
+int32_t calcite_v1_live_chunk_stream(uint64_t ctx, uint64_t world, uint64_t player, int32_t chunk_x, int32_t chunk_z) {
+    const CalciteHostV1* t = calcite_v1_table;
+    if (t == NULL || t->fn_count <= 427u || (size_t)t->struct_size < offsetof(CalciteHostV1, live_chunk_stream) + sizeof(t->live_chunk_stream) || t->live_chunk_stream == NULL) {
+        return CALCITE_V1_STATUS_UNSUPPORTED;
+    }
+    return t->live_chunk_stream(t->host, ctx, world, player, chunk_x, chunk_z);
+}
+
+int32_t calcite_v1_live_chunk_unstream(uint64_t ctx, uint64_t world, uint64_t player, int32_t chunk_x, int32_t chunk_z) {
+    const CalciteHostV1* t = calcite_v1_table;
+    if (t == NULL || t->fn_count <= 428u || (size_t)t->struct_size < offsetof(CalciteHostV1, live_chunk_unstream) + sizeof(t->live_chunk_unstream) || t->live_chunk_unstream == NULL) {
+        return CALCITE_V1_STATUS_UNSUPPORTED;
+    }
+    return t->live_chunk_unstream(t->host, ctx, world, player, chunk_x, chunk_z);
+}
+
+int32_t calcite_v1_live_player_tracking_range(uint64_t ctx, uint64_t player, int32_t blocks) {
+    const CalciteHostV1* t = calcite_v1_table;
+    if (t == NULL || t->fn_count <= 429u || (size_t)t->struct_size < offsetof(CalciteHostV1, live_player_tracking_range) + sizeof(t->live_player_tracking_range) || t->live_player_tracking_range == NULL) {
+        return CALCITE_V1_STATUS_UNSUPPORTED;
+    }
+    return t->live_player_tracking_range(t->host, ctx, player, blocks);
+}
+
+int32_t calcite_v1_live_block_update_player(uint64_t ctx, uint64_t world, uint64_t player, int32_t x, int32_t y, int32_t z) {
+    const CalciteHostV1* t = calcite_v1_table;
+    if (t == NULL || t->fn_count <= 430u || (size_t)t->struct_size < offsetof(CalciteHostV1, live_block_update_player) + sizeof(t->live_block_update_player) || t->live_block_update_player == NULL) {
+        return CALCITE_V1_STATUS_UNSUPPORTED;
+    }
+    return t->live_block_update_player(t->host, ctx, world, player, x, y, z);
+}
+
 #endif

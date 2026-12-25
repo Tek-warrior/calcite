@@ -14,9 +14,9 @@ import plugin.host.{route}
 /// The table's header: its version, size, function count, features and `host` pointer, in words.
 pub const TABLE_HEADER_WORDS: usize = 4
 /// The table's words, its header and then one function pointer a slot.
-pub const TABLE_WORDS: usize = 431
+pub const TABLE_WORDS: usize = 435
 /// The table's size in bytes, its `struct_size`.
-pub const TABLE_BYTES: u32 = 3448
+pub const TABLE_BYTES: u32 = 3480
 
 /// `abi_version`'s slot (ID 0).
 @export_c("calcite_host_v1_abi_version", host: true)
@@ -2580,6 +2580,30 @@ fn host_connection_resend_chunk(host: *u8, ctx: u64, connection: u64, chunk_x: i
     return unsafe { route(u64(host.addr()), 426, ctx, [connection, u64(u32.wrap(chunk_x)), u64(u32.wrap(chunk_z))]) }
 }
 
+/// `live_chunk_stream`'s slot (ID 427).
+@export_c("calcite_host_v1_live_chunk_stream", host: true)
+fn host_live_chunk_stream(host: *u8, ctx: u64, world: u64, player: u64, chunk_x: i32, chunk_z: i32) -> i32 {
+    return unsafe { route(u64(host.addr()), 427, ctx, [world, player, u64(u32.wrap(chunk_x)), u64(u32.wrap(chunk_z))]) }
+}
+
+/// `live_chunk_unstream`'s slot (ID 428).
+@export_c("calcite_host_v1_live_chunk_unstream", host: true)
+fn host_live_chunk_unstream(host: *u8, ctx: u64, world: u64, player: u64, chunk_x: i32, chunk_z: i32) -> i32 {
+    return unsafe { route(u64(host.addr()), 428, ctx, [world, player, u64(u32.wrap(chunk_x)), u64(u32.wrap(chunk_z))]) }
+}
+
+/// `live_player_tracking_range`'s slot (ID 429).
+@export_c("calcite_host_v1_live_player_tracking_range", host: true)
+fn host_live_player_tracking_range(host: *u8, ctx: u64, player: u64, blocks: i32) -> i32 {
+    return unsafe { route(u64(host.addr()), 429, ctx, [player, u64(u32.wrap(blocks))]) }
+}
+
+/// `live_block_update_player`'s slot (ID 430).
+@export_c("calcite_host_v1_live_block_update_player", host: true)
+fn host_live_block_update_player(host: *u8, ctx: u64, world: u64, player: u64, x: i32, y: i32, z: i32) -> i32 {
+    return unsafe { route(u64(host.addr()), 430, ctx, [world, player, u64(u32.wrap(x)), u64(u32.wrap(y)), u64(u32.wrap(z))]) }
+}
+
 /// The `CalciteHostV1` table for the plugin whose host state is at the address `host`, with the
 /// features `features`: the header, then each trampoline in ID order, `TABLE_WORDS` words in all,
 /// which the host keeps for as long as the plugin is loaded. The header packs two `u32`s a word,
@@ -3445,5 +3469,13 @@ pub fn table(host: u64, features: u64) -> List<u64> {
     t.push(unsafe { u64(cb_inventory_set_virtual_interactive.addr()) })
     let cb_connection_resend_chunk: extern "C" fn(*u8, u64, u64, i32, i32) -> i32 = host_connection_resend_chunk
     t.push(unsafe { u64(cb_connection_resend_chunk.addr()) })
+    let cb_live_chunk_stream: extern "C" fn(*u8, u64, u64, u64, i32, i32) -> i32 = host_live_chunk_stream
+    t.push(unsafe { u64(cb_live_chunk_stream.addr()) })
+    let cb_live_chunk_unstream: extern "C" fn(*u8, u64, u64, u64, i32, i32) -> i32 = host_live_chunk_unstream
+    t.push(unsafe { u64(cb_live_chunk_unstream.addr()) })
+    let cb_live_player_tracking_range: extern "C" fn(*u8, u64, u64, i32) -> i32 = host_live_player_tracking_range
+    t.push(unsafe { u64(cb_live_player_tracking_range.addr()) })
+    let cb_live_block_update_player: extern "C" fn(*u8, u64, u64, u64, i32, i32, i32) -> i32 = host_live_block_update_player
+    t.push(unsafe { u64(cb_live_block_update_player.addr()) })
     return t
 }

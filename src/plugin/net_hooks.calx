@@ -864,6 +864,10 @@ pub struct ConnHooks {
     pub close_notified: bool = false
     /// Re-entrancy guard while sending a `FrameOp.Disconnect` packet.
     pub disconnecting: bool = false
+    /// Extra chunks pinned and streamed outside normal view distance (`live_chunk_stream`).
+    pub extra_chunks: Map<i64, bool> = Map<i64, bool>()
+    /// Per-player extended tracking range override in blocks (`live_player_tracking_range`), or 0.
+    pub player_tracking_range: i32 = 0
 }
 
 impl ConnHooks {

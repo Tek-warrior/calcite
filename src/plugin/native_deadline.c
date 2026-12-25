@@ -863,3 +863,20 @@ void calcite_deadline_disarm(uint64_t watch, uint64_t deadline) {
 #endif
     free(d);
 }
+
+// Host ABI callbacks from trusted non-Calx native plugins (e.g. Rust/C cdylibs) run while
+// `cx_ph_cur` points to the plugin's Guard heap without a Calx `host_plugs` frame, so
+// `cx_callback_enter` returns early. Temporarily suspend `cx_ph_cur` inside `plugin.host.route`
+// so host-owned registries, CoreState buffers, and network state always allocate on the host heap.
+extern _Thread_local void *cx_ph_cur;
+
+uint64_t calcite_host_heap_enter(void) {
+    void *prev = cx_ph_cur;
+    cx_ph_cur = NULL;
+    return (uint64_t)(uintptr_t)prev;
+}
+
+void calcite_host_heap_leave(uint64_t prev) {
+    cx_ph_cur = (void *)(uintptr_t)prev;
+}
+

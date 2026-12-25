@@ -14,13 +14,13 @@ pub const ABI_NAME: str = "calcite_v1"
 /// The ABI's major version. A plugin built for another major version is refused at load (D35).
 pub const ABI_MAJOR: u32 = 1
 /// The ABI's minor version. Minor versions only append.
-pub const ABI_MINOR: u32 = 26
+pub const ABI_MINOR: u32 = 27
 /// The version as `major << 16 | minor`, as `abi_version` and `calcite_v1_plugin_abi` give it.
-pub const ABI_VERSION: u32 = 0x1001a
+pub const ABI_VERSION: u32 = 0x1001b
 /// The first ID `event_define` gives a plugin event.
 pub const PLUGIN_EVENT_BASE: u32 = 65536
 /// How many functions the ABI has, which is also the native host table's slot count.
-pub const FN_COUNT: u32 = 427
+pub const FN_COUNT: u32 = 431
 /// How many events the ABI defines.
 pub const EVENT_COUNT: u32 = 82
 /// How many providers the ABI defines.
@@ -10118,6 +10118,34 @@ fn do_connection_resend_chunk(token: u64, connection: Connection, chunk_x: i32, 
     }
 }
 
+fn do_live_chunk_stream(token: u64, world: World, player: Player, chunk_x: i32, chunk_z: i32) ! AbiError {
+    let status = abi.live_chunk_stream(token, world.raw, player.raw, chunk_x, chunk_z)
+    if status < 0 {
+        fail AbiError { code: status }
+    }
+}
+
+fn do_live_chunk_unstream(token: u64, world: World, player: Player, chunk_x: i32, chunk_z: i32) ! AbiError {
+    let status = abi.live_chunk_unstream(token, world.raw, player.raw, chunk_x, chunk_z)
+    if status < 0 {
+        fail AbiError { code: status }
+    }
+}
+
+fn do_live_player_tracking_range(token: u64, player: Player, blocks: i32) ! AbiError {
+    let status = abi.live_player_tracking_range(token, player.raw, blocks)
+    if status < 0 {
+        fail AbiError { code: status }
+    }
+}
+
+fn do_live_block_update_player(token: u64, world: World, player: Player, x: i32, y: i32, z: i32) ! AbiError {
+    let status = abi.live_block_update_player(token, world.raw, player.raw, x, y, z)
+    if status < 0 {
+        fail AbiError { code: status }
+    }
+}
+
 impl RegionCtx {
     /// The host's ABI version. A plugin built against a later minor version checks features before
     /// using functions added since.
@@ -17937,5 +17965,32 @@ impl LiveCtx {
     /// that's already open.
     pub fn inventory_set_virtual_interactive(self, inventory: Inventory, put: u64, take: u64) ! AbiError {
         try do_inventory_set_virtual_interactive(self.token, inventory, put, take)
+    }
+
+    /// Loads a chunk if needed, pins it as an extra streamed chunk for a player, and sends its
+    /// `level_chunk_with_light` packet directly to that player even when it lies outside their
+    /// normal view distance. While pinned, normal chunk-view unloading does not send
+    /// `forget_level_chunk` for it and `live_chunk_watchers` includes the player.
+    pub fn live_chunk_stream(self, world: World, player: Player, chunk_x: i32, chunk_z: i32) ! AbiError {
+        try do_live_chunk_stream(self.token, world, player, chunk_x, chunk_z)
+    }
+
+    /// Unpins an extra streamed chunk for a player and sends `forget_level_chunk` if the chunk is
+    /// outside the player's normal view distance.
+    pub fn live_chunk_unstream(self, world: World, player: Player, chunk_x: i32, chunk_z: i32) ! AbiError {
+        try do_live_chunk_unstream(self.token, world, player, chunk_x, chunk_z)
+    }
+
+    /// Sets an extended per-player tracking range override in blocks (0 restores vanilla range, up
+    /// to 4096). Allows the player to track distant players beyond normal view distance and
+    /// entities inside their extra streamed chunks.
+    pub fn live_player_tracking_range(self, player: Player, blocks: i32) ! AbiError {
+        try do_live_player_tracking_range(self.token, player, blocks)
+    }
+
+    /// Sends a single `block_update` packet with the live block state at `(x, y, z)` directly to
+    /// one player, including for blocks inside extra streamed chunks.
+    pub fn live_block_update_player(self, world: World, player: Player, x: i32, y: i32, z: i32) ! AbiError {
+        try do_live_block_update_player(self.token, world, player, x, y, z)
     }
 }

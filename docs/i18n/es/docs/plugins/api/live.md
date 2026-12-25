@@ -2385,3 +2385,86 @@ int32_t calcite_v1_live_guarded(uint64_t ctx, uint64_t world, int32_t x, int32_t
 | `z` | `i32` | Coordenada Z. |
 
 Resultado: `u32`. 0 si ninguna protección impide al plugin cambiar nada en el mundo, así que no hace falta preguntar por otras posiciones antes de su próxima llamada; 1 si alguna lo impide, pero no aquí; 2 si alguna lo impide aquí.
+
+## live_chunk_stream
+
+Carga un chunk si hace falta, lo fija como chunk adicional transmitido para un jugador y le envía su paquete `level_chunk_with_light` directamente aunque esté fuera de su distancia de visión normal. Mientras siga fijado, la descarga normal por distancia de visión no envía `forget_level_chunk` y `live_chunk_watchers` incluye al jugador.
+
+| ID | Desde | Ámbitos | Capacidad | Funcionalidad | API |
+| --- | --- | --- | --- | --- | --- |
+| 427 | 1.27 | live | `live` | `live` | independiente de la versión del protocolo |
+
+```c
+int32_t calcite_v1_live_chunk_stream(uint64_t ctx, uint64_t world, uint64_t player, int32_t chunk_x, int32_t chunk_z);
+```
+
+| Parámetro | Tipo | Descripción |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | El mundo que contiene el chunk. |
+| `player` | [`handle:player`](README.md#handles) | El jugador conectado al que se transmite el chunk. |
+| `chunk_x` | `i32` | Coordenada X del chunk. |
+| `chunk_z` | `i32` | Coordenada Z del chunk. |
+
+Devuelve 0 si la operación se completa correctamente.
+
+## live_chunk_unstream
+
+Desfija un chunk adicional transmitido para un jugador y envía `forget_level_chunk` si queda fuera de su distancia de visión normal.
+
+| ID | Desde | Ámbitos | Capacidad | Funcionalidad | API |
+| --- | --- | --- | --- | --- | --- |
+| 428 | 1.27 | live | `live` | `live` | independiente de la versión del protocolo |
+
+```c
+int32_t calcite_v1_live_chunk_unstream(uint64_t ctx, uint64_t world, uint64_t player, int32_t chunk_x, int32_t chunk_z);
+```
+
+| Parámetro | Tipo | Descripción |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | El mundo que contiene el chunk. |
+| `player` | [`handle:player`](README.md#handles) | El jugador conectado al que se retira el chunk. |
+| `chunk_x` | `i32` | Coordenada X del chunk. |
+| `chunk_z` | `i32` | Coordenada Z del chunk. |
+
+Devuelve 0 si la operación se completa correctamente.
+
+## live_player_tracking_range
+
+Establece un alcance ampliado de seguimiento en bloques para un jugador (0 restaura el valor por defecto, hasta 4096). Permite seguir a jugadores lejanos más allá de la distancia de visión normal y a entidades dentro de sus chunks adicionales transmitidos.
+
+| ID | Desde | Ámbitos | Capacidad | Funcionalidad | API |
+| --- | --- | --- | --- | --- | --- |
+| 429 | 1.27 | live | `live` | `live` | independiente de la versión del protocolo |
+
+```c
+int32_t calcite_v1_live_player_tracking_range(uint64_t ctx, uint64_t player, int32_t blocks);
+```
+
+| Parámetro | Tipo | Descripción |
+| --- | --- | --- |
+| `player` | [`handle:player`](README.md#handles) | El jugador conectado cuyo alcance de seguimiento se actualiza. |
+| `blocks` | `i32` | Distancia máxima de seguimiento en bloques, o 0 para el valor predeterminado. |
+
+Devuelve 0 si la operación se completa correctamente.
+
+## live_block_update_player
+
+Envía un único paquete `block_update` con el estado actual del bloque en `(x, y, z)` directamente a un jugador, incluidos bloques dentro de chunks adicionales transmitidos.
+
+| ID | Desde | Ámbitos | Capacidad | Funcionalidad | API |
+| --- | --- | --- | --- | --- | --- |
+| 430 | 1.27 | live | `live` | `live` | independiente de la versión del protocolo |
+
+```c
+int32_t calcite_v1_live_block_update_player(uint64_t ctx, uint64_t world, uint64_t player, int32_t x, int32_t y, int32_t z);
+```
+
+| Parámetro | Tipo | Descripción |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | El mundo que contiene el bloque. |
+| `player` | [`handle:player`](README.md#handles) | El jugador conectado al que se envía la actualización del bloque. |
+| `x` | `i32` | Coordenada X del bloque. |
+| `y` | `i32` | Coordenada Y del bloque. |
+| `z` | `i32` | Coordenada Z del bloque. |
+
+Devuelve 0 si la operación se completa correctamente.
