@@ -215,6 +215,19 @@ impl Shape {
         return self.lava
     }
 
+    @inline
+    pub fn global_fluid_at(self, y: i32) -> u32 {
+        return self.global(y).at(y)
+    }
+
+    pub fn is_lava_state(self, state: u32) -> bool {
+        return self.is_lava(state)
+    }
+
+    pub fn is_water_state(self, state: u32) -> bool {
+        return self.is_water(state)
+    }
+
     fn is_lava(self, state: u32) -> bool {
         return state == self.lava or (state == self.default_fluid and self.fluid_lava)
     }

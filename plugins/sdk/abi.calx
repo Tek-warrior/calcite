@@ -21,7 +21,7 @@ const FRAME_DIRECTION_CLOSED: u64 = 2
 /// anything else and refuses another major version (D35).
 @export_c("calcite_v1_plugin_abi")
 fn plugin_abi() -> u32 {
-    return 0x1001b
+    return 0x1001c
 }
 
 /// A native translator's state, owned by one claimed connection. The SDK calls the
@@ -6198,4 +6198,44 @@ extern "C" fn calcite_v1_live_block_update_player(ctx: u64, world: u64, player: 
 /// player, including for blocks inside extra streamed chunks.
 pub fn live_block_update_player(ctx: u64, world: u64, player: u64, x: i32, y: i32, z: i32) -> i32 {
     return unsafe { calcite_v1_live_block_update_player(ctx, world, player, x, y, z) }
+}
+
+/// The raw import of `live_lod_request`.
+@import_module("calcite_v1", "live_lod_request")
+extern "C" fn calcite_v1_live_lod_request(ctx: u64, world: u64, min_x: i32, min_z: i32, step: i32, size: i32) -> i32
+
+/// Queues an asynchronous LOD section sample for a `size x size` grid starting at `(min_x, min_z)`
+/// with horizontal block stride `step`. Returns a positive request ID to poll with `live_lod_poll`
+/// (or a negative status code such as `budget_exceeded` when the queue is full).
+pub fn live_lod_request(ctx: u64, world: u64, min_x: i32, min_z: i32, step: i32, size: i32) -> i32 {
+    return unsafe { calcite_v1_live_lod_request(ctx, world, min_x, min_z, step, size) }
+}
+
+/// The raw import of `live_lod_poll`.
+@import_module("calcite_v1", "live_lod_poll")
+extern "C" fn calcite_v1_live_lod_poll(ctx: u64, request_id: i32, out_ptr: *u8, out_cap: usize) -> i32
+
+/// Polls an asynchronous LOD section request started by `live_lod_request`. Writes the compact
+/// binary LOD section payload on `ok`, returns `pending` while still generating, or `not_found` if
+/// unknown, cancelled, or already consumed.
+pub fn live_lod_poll(ctx: u64, request_id: i32, out: mut List<u8>) -> i32 {
+    out.clear()
+    if out.capacity() < 256 {
+        out.reserve(256)
+    }
+    var n = unsafe { calcite_v1_live_lod_poll(ctx, request_id, out.as_mut_ptr(), out.capacity()) }
+    if n > 0 and usize.wrap(n) > out.capacity() {
+        out.reserve(usize.wrap(n))
+        n = unsafe { calcite_v1_take_result(ctx, out.as_mut_ptr(), out.capacity()) }
+    }
+    return filled(mut out, n)
+}
+
+/// The raw import of `live_lod_cancel`.
+@import_module("calcite_v1", "live_lod_cancel")
+extern "C" fn calcite_v1_live_lod_cancel(ctx: u64, request_id: i32) -> i32
+
+/// Cancels a queued or running LOD section request started by `live_lod_request`.
+pub fn live_lod_cancel(ctx: u64, request_id: i32) -> i32 {
+    return unsafe { calcite_v1_live_lod_cancel(ctx, request_id) }
 }

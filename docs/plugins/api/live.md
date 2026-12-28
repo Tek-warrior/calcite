@@ -2468,3 +2468,61 @@ int32_t calcite_v1_live_block_update_player(uint64_t ctx, uint64_t world, uint64
 | `z` | `i32` | Block Z coordinate. |
 
 Returns 0 on success.
+
+## live_lod_request
+
+Queues an asynchronous LOD section sample for a `size x size` grid starting at `(min_x, min_z)` with horizontal block stride `step`. Returns a positive request ID to poll with `live_lod_poll` (or a negative status code such as `budget_exceeded` when the queue is full).
+
+| ID | Since | Scopes | Capability | Feature | API |
+| --- | --- | --- | --- | --- | --- |
+| 431 | 1.28 | live | `live` | `live` | version-resilient |
+
+```c
+int32_t calcite_v1_live_lod_request(uint64_t ctx, uint64_t world, int32_t min_x, int32_t min_z, int32_t step, int32_t size);
+```
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | The world to sample LOD terrain from. |
+| `min_x` | `i32` | Minimum world block X coordinate. |
+| `min_z` | `i32` | Minimum world block Z coordinate. |
+| `step` | `i32` | Horizontal block stride (power of two in 1..=1024). |
+| `size` | `i32` | Grid width and depth in cells (must be 64). |
+
+Returns 0 on success.
+
+## live_lod_poll
+
+Polls an asynchronous LOD section request started by `live_lod_request`. Writes the compact binary LOD section payload on `ok`, returns `pending` while still generating, or `not_found` if unknown, cancelled, or already consumed.
+
+| ID | Since | Scopes | Capability | Feature | API |
+| --- | --- | --- | --- | --- | --- |
+| 432 | 1.28 | live | `live` | `live` | version-resilient |
+
+```c
+int32_t calcite_v1_live_lod_poll(uint64_t ctx, int32_t request_id, uint8_t* out_ptr, size_t out_cap);
+```
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `request_id` | `i32` | The positive request ID returned by `live_lod_request`. |
+
+Result: `bytes`. Compact binary LOD section payload when ready.
+
+## live_lod_cancel
+
+Cancels a queued or running LOD section request started by `live_lod_request`.
+
+| ID | Since | Scopes | Capability | Feature | API |
+| --- | --- | --- | --- | --- | --- |
+| 433 | 1.28 | live | `live` | `live` | version-resilient |
+
+```c
+int32_t calcite_v1_live_lod_cancel(uint64_t ctx, int32_t request_id);
+```
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `request_id` | `i32` | The positive request ID returned by `live_lod_request`. |
+
+Returns 0 on success.

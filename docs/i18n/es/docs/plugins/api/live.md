@@ -2468,3 +2468,61 @@ int32_t calcite_v1_live_block_update_player(uint64_t ctx, uint64_t world, uint64
 | `z` | `i32` | Coordenada Z del bloque. |
 
 Devuelve 0 si la operación se completa correctamente.
+
+## live_lod_request
+
+Encola una muestra asíncrona de sección LOD para una cuadrícula `size x size` que empieza en `(min_x, min_z)` con paso horizontal `step`. Devuelve un ID de solicitud positivo para consultar con `live_lod_poll` (o un código negativo como `budget_exceeded` si la cola está llena).
+
+| ID | Desde | Ámbitos | Capacidad | Funcionalidad | API |
+| --- | --- | --- | --- | --- | --- |
+| 431 | 1.28 | live | `live` | `live` | independiente de la versión del protocolo |
+
+```c
+int32_t calcite_v1_live_lod_request(uint64_t ctx, uint64_t world, int32_t min_x, int32_t min_z, int32_t step, int32_t size);
+```
+
+| Parámetro | Tipo | Descripción |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | El mundo del que se muestrea el terreno LOD. |
+| `min_x` | `i32` | Coordenada X mínima de bloque del mundo. |
+| `min_z` | `i32` | Coordenada Z mínima de bloque del mundo. |
+| `step` | `i32` | Paso horizontal en bloques (potencia de dos en 1..=1024). |
+| `size` | `i32` | Ancho y profundidad de la cuadrícula en celdas (debe ser 64). |
+
+Devuelve 0 si la operación se completa correctamente.
+
+## live_lod_poll
+
+Consulta una solicitud asíncrona de sección LOD iniciada por `live_lod_request`. Escribe la carga binaria compacta al terminar (`ok`), devuelve `pending` mientras sigue generándose o `not_found` si es desconocida, se canceló o ya se consumió.
+
+| ID | Desde | Ámbitos | Capacidad | Funcionalidad | API |
+| --- | --- | --- | --- | --- | --- |
+| 432 | 1.28 | live | `live` | `live` | independiente de la versión del protocolo |
+
+```c
+int32_t calcite_v1_live_lod_poll(uint64_t ctx, int32_t request_id, uint8_t* out_ptr, size_t out_cap);
+```
+
+| Parámetro | Tipo | Descripción |
+| --- | --- | --- |
+| `request_id` | `i32` | El ID de solicitud positivo devuelto por `live_lod_request`. |
+
+Resultado: `bytes`. Carga binaria compacta de la sección LOD cuando está lista.
+
+## live_lod_cancel
+
+Cancela una solicitud de sección LOD en cola o en ejecución iniciada por `live_lod_request`.
+
+| ID | Desde | Ámbitos | Capacidad | Funcionalidad | API |
+| --- | --- | --- | --- | --- | --- |
+| 433 | 1.28 | live | `live` | `live` | independiente de la versión del protocolo |
+
+```c
+int32_t calcite_v1_live_lod_cancel(uint64_t ctx, int32_t request_id);
+```
+
+| Parámetro | Tipo | Descripción |
+| --- | --- | --- |
+| `request_id` | `i32` | El ID de solicitud positivo devuelto por `live_lod_request`. |
+
+Devuelve 0 si la operación se completa correctamente.

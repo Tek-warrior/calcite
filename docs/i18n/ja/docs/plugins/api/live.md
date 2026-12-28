@@ -2468,3 +2468,61 @@ int32_t calcite_v1_live_block_update_player(uint64_t ctx, uint64_t world, uint64
 | `z` | `i32` | ブロックの Z 座標。 |
 
 成功時は 0 を返します。
+
+## live_lod_request
+
+`(min_x, min_z)` を起点に水平ストライド `step` で `size x size` グリッドの非同期 LOD セクションサンプリングをキューに入れます。`live_lod_poll` で確認する正の要求 ID を返します（キュー満杯時は `budget_exceeded` などの負のステータス）。
+
+| ID | 導入バージョン | スコープ | ケイパビリティ | 機能 | API |
+| --- | --- | --- | --- | --- | --- |
+| 431 | 1.28 | live | `live` | `live` | プロトコルバージョンに非依存 |
+
+```c
+int32_t calcite_v1_live_lod_request(uint64_t ctx, uint64_t world, int32_t min_x, int32_t min_z, int32_t step, int32_t size);
+```
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | LOD 地形をサンプリングするワールド。 |
+| `min_x` | `i32` | ワールドブロックの最小 X 座標。 |
+| `min_z` | `i32` | ワールドブロックの最小 Z 座標。 |
+| `step` | `i32` | 水平ブロックストライド（1..=1024 の 2 のべき乗）。 |
+| `size` | `i32` | グリッドのセル単位の幅と奥行き（64 である必要があります）。 |
+
+成功時は 0 を返します。
+
+## live_lod_poll
+
+`live_lod_request` で開始した非同期 LOD セクション要求を確認します。完了時は `ok` とともにコンパクトなバイナリデータを書き込み、生成中は `pending`、不明・キャンセル済み・取得済みの場合は `not_found` を返します。
+
+| ID | 導入バージョン | スコープ | ケイパビリティ | 機能 | API |
+| --- | --- | --- | --- | --- | --- |
+| 432 | 1.28 | live | `live` | `live` | プロトコルバージョンに非依存 |
+
+```c
+int32_t calcite_v1_live_lod_poll(uint64_t ctx, int32_t request_id, uint8_t* out_ptr, size_t out_cap);
+```
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `request_id` | `i32` | `live_lod_request` が返した正の要求 ID。 |
+
+結果: `bytes`. 準備完了時のコンパクトなバイナリ LOD セクションデータ。
+
+## live_lod_cancel
+
+`live_lod_request` で開始した待機中または実行中の LOD セクション要求をキャンセルします。
+
+| ID | 導入バージョン | スコープ | ケイパビリティ | 機能 | API |
+| --- | --- | --- | --- | --- | --- |
+| 433 | 1.28 | live | `live` | `live` | プロトコルバージョンに非依存 |
+
+```c
+int32_t calcite_v1_live_lod_cancel(uint64_t ctx, int32_t request_id);
+```
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `request_id` | `i32` | `live_lod_request` が返した正の要求 ID。 |
+
+成功時は 0 を返します。

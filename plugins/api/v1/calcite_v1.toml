@@ -12,7 +12,7 @@
 [abi]
 name = "calcite_v1"
 major = 1
-minor = 27
+minor = 28
 import_module = "calcite_v1"
 c_prefix = "calcite_v1_"
 plugin_event_base = 65536
@@ -8546,6 +8546,50 @@ params = [
     { name = "x", type = "i32", doc = "Block X coordinate." },
     { name = "y", type = "i32", doc = "Block Y coordinate." },
     { name = "z", type = "i32", doc = "Block Z coordinate." },
+]
+
+[[function]]
+id = 431
+name = "live_lod_request"
+group = "live"
+scopes = ["live"]
+feature = "live"
+capability = "live"
+since = "1.28"
+doc = "Queues an asynchronous LOD section sample for a `size x size` grid starting at `(min_x, min_z)` with horizontal block stride `step`. Returns a positive request ID to poll with `live_lod_poll` (or a negative status code such as `budget_exceeded` when the queue is full)."
+params = [
+    { name = "world", type = "handle:world", doc = "The world to sample LOD terrain from." },
+    { name = "min_x", type = "i32", doc = "Minimum world block X coordinate." },
+    { name = "min_z", type = "i32", doc = "Minimum world block Z coordinate." },
+    { name = "step", type = "i32", doc = "Horizontal block stride (power of two in 1..=1024)." },
+    { name = "size", type = "i32", doc = "Grid width and depth in cells (must be 64)." },
+]
+
+[[function]]
+id = 432
+name = "live_lod_poll"
+group = "live"
+scopes = ["live"]
+feature = "live"
+capability = "live"
+since = "1.28"
+doc = "Polls an asynchronous LOD section request started by `live_lod_request`. Writes the compact binary LOD section payload on `ok`, returns `pending` while still generating, or `not_found` if unknown, cancelled, or already consumed."
+params = [
+    { name = "request_id", type = "i32", doc = "The positive request ID returned by `live_lod_request`." },
+]
+result = { type = "bytes", doc = "Compact binary LOD section payload when ready." }
+
+[[function]]
+id = 433
+name = "live_lod_cancel"
+group = "live"
+scopes = ["live"]
+feature = "live"
+capability = "live"
+since = "1.28"
+doc = "Cancels a queued or running LOD section request started by `live_lod_request`."
+params = [
+    { name = "request_id", type = "i32", doc = "The positive request ID returned by `live_lod_request`." },
 ]
 
 # Events. A handler gets its fields as an NBT compound keyed by field name (read with

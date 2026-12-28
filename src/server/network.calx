@@ -269,6 +269,9 @@ import server.i18n.{log_pack_registry_unfit, log_pack_registry_unread}
 import server.saved_guards.{read_saved_guards}
 import server.i18n.{log_plugin_asset_conflict, log_plugin_assets_behind_velocity, log_plugin_resource_pack, log_restart_unclaimed, log_world_delete_failed, log_world_rollback_failed, log_world_snapshot_failed, plugin_invalid_provider_starts}
 import plugin.abi_v1.{CALL_KIND_LIVE, CtxToken, HostV1, Invocation, LIVE_CALL_ATTACK_BLOCK, LIVE_CALL_ATTACK_ENTITY, LIVE_CALL_BLOCK_FIT, LIVE_CALL_CHUNK_LOAD, LIVE_CALL_CHUNK_UNLOAD, LIVE_CALL_CHUNK_WATCH, LIVE_CALL_ITEM_USE, LIVE_CALL_ITEM_USE_ON, LIVE_CALL_LEVEL_TICK, LIVE_CALL_PROJECTILE_HIT, LIVE_CALL_SAVE, LIVE_CALL_START, LIVE_CALL_STOP, LIVE_CALL_TICK_END, LIVE_CALL_USE_BLOCK, LIVE_CALL_USE_ENTITY, LIVE_SIGNAL_ANALOG, LIVE_SIGNAL_BEST, LIVE_SIGNAL_DIRECT_FROM, LIVE_SIGNAL_DIRECT_TO, LIVE_SIGNAL_FROM, LIVE_UPDATE_CLIENTS, LIVE_UPDATE_COMPARATORS, LIVE_UPDATE_INDIRECT, LIVE_UPDATE_NEIGHBORS, LIVE_UPDATE_NEIGHBORS_EXCEPT, LIVE_UPDATE_ONE, LIVE_UPDATE_SHAPES, LivePortalExit, REGISTRY_ITEM, SCOPE_LIVE, STATUS_BAD_ARGUMENT, STATUS_INTERNAL, STATUS_NOT_FOUND}
+import server.lod_jobs.{LOD_GRID_SIZE, LodDimSpec, LodPool, encode_lod_payload}
+import worldgen.generator.{intern_lod_pair, push_lod_rle}
+import world.chunk.{AIR_STATE}
 import plugin.callbacks.{delay_of, handled as answered_handled}
 import plugin.stats.{SLOT_CALLBACK, SLOT_OTHER}
 import world.callbacks.{BLOCK_DATA, BLOCK_FIT, HolderAsk, HolderUse, ITEM_DISPENSE, ITEM_DISPENSED}
@@ -10933,6 +10936,8 @@ pub struct Network {
     live_late: List<LiveLate> = List<LiveLate>()
     // What the last command a live instance ran said, each with whether it failed.
     live_replies: List<(List<u8>, bool)> = List<(List<u8>, bool)>()
+    // Lazily started background LOD sampling pool for `live_lod_request`.
+    lod_pool: LodPool? = none
     // The nether portals live instances asked about, each with where it leads once it's known.
     live_portals: List<LivePortal> = List<LivePortal>()
     // The plugins' entities that players came to see and don't have yet, each by its level, its ID
@@ -17157,6 +17162,10 @@ impl Network {
                 self.notify_translator_closed(mut con)
             }
             self.put_conn(slot, con)
+        }
+        if let pool = self.lod_pool.take() {
+            var p = pool
+            p.close()
         }
         self.stop_plugins(false)
         var journal_fresh = false
@@ -175598,6 +175607,10 @@ impl Network {
             }
             self.put_conn(slot, con)
         }
+        if let pool = self.lod_pool.take() {
+            var p = pool
+            p.close()
+        }
         self.stop_plugins(false)
         // The world saved as `stop` saves it, without the players, who went with what they
         // ride and their pearls.
@@ -181620,6 +181633,27 @@ impl HostV1 for LentServer {
         unsafe { _ = n.into_ptr() }
         return status
     }
+
+    fn live_lod_request(mut self, ctx: CtxToken, world: AbiHandle, min_x: i32, min_z: i32, step: i32, size: i32) -> i32 {
+        var n = unsafe { network_at(self.at) }
+        let status = n.value.on_live_lod_request(world, min_x, min_z, step, size)
+        unsafe { _ = n.into_ptr() }
+        return status
+    }
+
+    fn live_lod_poll(mut self, ctx: CtxToken, request_id: i32, out: mut List<u8>) -> i32 {
+        var n = unsafe { network_at(self.at) }
+        let status = n.value.on_live_lod_poll(request_id, mut out)
+        unsafe { _ = n.into_ptr() }
+        return status
+    }
+
+    fn live_lod_cancel(mut self, ctx: CtxToken, request_id: i32) -> i32 {
+        var n = unsafe { network_at(self.at) }
+        let status = n.value.on_live_lod_cancel(request_id)
+        unsafe { _ = n.into_ptr() }
+        return status
+    }
 }
 
 // A nameless binary NBT compound a live instance gave, none for no bytes, or the status of what's
@@ -185382,6 +185416,130 @@ impl Network {
         self.send(mut con, ClientboundBlockUpdate { pos: BlockPos { x: x, y: y, z: z }, state: i32.wrap(state) }, State.Play)
         self.put_conn(slot, con)
         return STATUS_OK
+    }
+
+    fn on_live_lod_request(mut self, world: AbiHandle, min_x: i32, min_z: i32, step: i32, size: i32) -> i32 {
+        let d = self.live_world(world.raw) else return STATUS_STALE_HANDLE
+        if size != LOD_GRID_SIZE { return STATUS_BAD_ARGUMENT }
+        if step < 1 or step > 4096 or (step & (step - 1)) != 0 { return STATUS_BAD_ARGUMENT }
+        let span = i64(size - 1) * i64(step)
+        let max_x = i64(min_x) + span
+        let max_z = i64(min_z) + span
+        if off_world(min_x, 0, min_z) or max_x > 30000000 or max_z > 30000000 {
+            return STATUS_BAD_ARGUMENT
+        }
+        var pool = self.lod_pool.take() ?? LodPool.new()
+        let spec = match pool.dim_spec(d) {
+            some(s) => s,
+            none => {
+                let gen_opt = if let g = self.world.dims[d].gen { some(g.copy()) } else { none }
+                match LodDimSpec.build(d, self.world.dims[d].min_y, self.world.dims[d].height, self.world.dims[d].sea_level, self.world.dims[d].sky_light, self.world.dims[d].ceiling, self.world.dims[d].flat, 0, gen_opt, self.world.dims[d].ground) {
+                    ok(built) => {
+                        let shared = built.share()
+                        pool.set_dim_spec(built)
+                        shared
+                    },
+                    err(_) => {
+                        self.lod_pool = some(pool)
+                        return STATUS_INTERNAL
+                    },
+                }
+            },
+        }
+        let n_cols = usize.wrap(size * size)
+        var covered = List<u8>()
+        var cols = List<List<u64>>()
+        for _ in 0..n_cols {
+            covered.push(0u8)
+            cols.push(List<u64>())
+        }
+        var pal_states = List<u32>()
+        var pal_biomes = List<i32>()
+        var pal_map = OpenHashMap<i64, u16>()
+        let world_min = spec.min_y
+        let world_h = spec.height
+        let world_top = world_min + world_h
+        var chunk_full_cache = OpenHashMap<i64, bool>()
+        var covered_count: usize = 0usize
+        for rx in 0..size {
+            let wx = min_x + rx * step
+            let cx = wx >> 4
+            for rz in 0..size {
+                let wz = min_z + rz * step
+                let cz = wz >> 4
+                let ck = ChunkPos { x: cx, z: cz }.pack()
+                let is_full = match chunk_full_cache.get(ck) {
+                    some(v) => v,
+                    none => {
+                        let v = self.levels[d].full(ChunkPos { x: cx, z: cz })
+                        chunk_full_cache.insert(ck, v)
+                        v
+                    },
+                }
+                if not is_full {
+                    continue
+                }
+                let ci = usize.wrap(rx * size + rz)
+                var wy = world_top
+                var prev_state = AIR_STATE
+                var prev_biome = spec.default_biome
+                var have_biome = false
+                while wy > world_min {
+                    wy -= 1
+                    let state = self.levels[d].read_block(wx, wy, wz) ?? AIR_STATE
+                    let biome_id = if have_biome and state == prev_state and (wy & 3) != 0 {
+                        prev_biome
+                    } else {
+                        let raw_b = self.levels[d].noise_biome_at(wx, wy, wz)
+                        let b = if raw_b >= 0 { raw_b } else { spec.default_biome }
+                        prev_state = state
+                        prev_biome = b
+                        have_biome = true
+                        b
+                    }
+                    let sky_l: u8 = if not spec.sky_light {
+                        0u8
+                    } else if wy + 1 >= world_top {
+                        15u8
+                    } else {
+                        u8.wrap(self.levels[d].light_at(true, wx, wy + 1, wz).max(0).min(15))
+                    }
+                    let blk_l: u8 = if wy + 1 >= world_top {
+                        0u8
+                    } else {
+                        u8.wrap(self.levels[d].light_at(false, wx, wy + 1, wz).max(0).min(15))
+                    }
+                    let p_idx = intern_lod_pair(mut pal_states, mut pal_biomes, mut pal_map, state, biome_id)
+                    push_lod_rle(mut cols[ci], p_idx, 1u16, u16.wrap(wy - world_min), sky_l, blk_l)
+                }
+                covered[ci] = 1u8
+                covered_count += 1usize
+            }
+        }
+        let status = if covered_count == n_cols {
+            let bytes = encode_lod_payload(size, world_min, world_h, spec.sky_light, spec.ceiling, spec.default_biome, mut pal_states, mut pal_biomes, mut pal_map, mut cols)
+            pool.store_ready(bytes)
+        } else {
+            pool.enqueue(spec, min_x, min_z, step, size, covered, cols, pal_states, pal_biomes)
+        }
+        self.lod_pool = some(pool)
+        return status
+    }
+
+    fn on_live_lod_poll(mut self, request_id: i32, out: mut List<u8>) -> i32 {
+        if request_id <= 0 { return STATUS_BAD_ARGUMENT }
+        var pool = self.lod_pool.take() else return STATUS_NOT_FOUND
+        let status = pool.poll(request_id, mut out)
+        self.lod_pool = some(pool)
+        return status
+    }
+
+    fn on_live_lod_cancel(mut self, request_id: i32) -> i32 {
+        if request_id <= 0 { return STATUS_BAD_ARGUMENT }
+        var pool = self.lod_pool.take() else return STATUS_NOT_FOUND
+        let status = pool.cancel_req(request_id)
+        self.lod_pool = some(pool)
+        return status
     }
 
     fn on_live_explode(mut self, world: AbiHandle, at: AbiVec3, power: f32, fire: bool, blocks: u32, source: AbiHandle, damage: String) -> i32 {

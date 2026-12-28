@@ -1,0 +1,230 @@
+/// Verifies `server.lod_jobs` (`LodPool` + `Terrain.lod_make_chunk` + `Terrain.lod_sample_tile`)
+/// across Overworld, Nether, End, and Flat worlds: validates header, palette, strict top-down
+/// `[0, height)` span contiguity, surface material presence, lighting, and prints ms/section.
+module test.lod_jobs
+
+import json.tree.{Json, Member}
+import pack.data.{Data}
+import pack.vanilla.{data_path, vanilla_data, vanilla_language, vanilla_only}
+import plugin.abi_v1.{STATUS_OK, STATUS_PENDING}
+import registry.load.{load_registries}
+import server.lod_jobs.{LOD_GRID_SIZE, LodDimSpec, LodPool}
+import server.log.{Entry}
+import server.play.{block_states, flat_blocks, gen_setup}
+import std.thread.{sleep}
+import std.time.{Instant}
+import world.flat.{FlatWorld}
+import world.light.{LightStates}
+
+const SEED: i64 = 123456789
+
+fn check(cond: bool, msg: String) {
+    if not cond {
+        panic(msg)
+    }
+}
+
+fn read_u16_le(b: List<u8>, off: usize) -> u16 {
+    return u16(b[off]) | u16.wrap(u32(b[off + 1usize]) << 8u32)
+}
+
+fn read_u32_le(b: List<u8>, off: usize) -> u32 {
+    return u32(b[off]) | (u32(b[off + 1usize]) << 8u32) | (u32(b[off + 2usize]) << 16u32) | (u32(b[off + 3usize]) << 24u32)
+}
+
+fn read_u64_le(b: List<u8>, off: usize) -> u64 {
+    return u64(read_u32_le(b, off)) | (u64(read_u32_le(b, off + 4usize)) << 32u64)
+}
+
+struct Stats {
+    non_air_cols: usize
+    sky_lit_surface: usize
+    has_lava: bool
+    has_cavern_air: bool
+    pal_count: u32
+    max_spans: u16
+    unique_states: usize
+}
+
+fn verify_payload(label: String, bytes: List<u8>, expect_min_y: i32, expect_h: i32, expect_sky: bool, expect_ceil: bool) -> Stats {
+    check(bytes.len() >= 16usize, "{label}: payload too short ({bytes.len()})")
+    let ver = read_u16_le(bytes, 0usize)
+    let size = read_u16_le(bytes, 2usize)
+    let min_y = i32.wrap(read_u32_le(bytes, 4usize))
+    let height = read_u16_le(bytes, 8usize)
+    let flags = read_u16_le(bytes, 10usize)
+    let pal_count = read_u32_le(bytes, 12usize)
+    check(ver == 1u16, "{label}: bad version {ver}")
+    check(size == u16.wrap(LOD_GRID_SIZE), "{label}: bad size {size}")
+    check(min_y == expect_min_y, "{label}: bad min_y {min_y} != {expect_min_y}")
+    check(height == u16.wrap(expect_h), "{label}: bad height {height} != {expect_h}")
+    check(((flags & 1u16) != 0u16) == expect_sky, "{label}: bad sky flag")
+    check(((flags & 2u16) != 0u16) == expect_ceil, "{label}: bad ceiling flag")
+    check(pal_count >= 1u32, "{label}: empty palette")
+
+    var off: usize = 16usize
+    var pal_states = List<u32>()
+    var unique = Set<u32>()
+    for _ in 0..usize(pal_count) {
+        check(off + 8usize <= bytes.len(), "{label}: truncated palette")
+        let st = read_u32_le(bytes, off)
+        _ = read_u32_le(bytes, off + 4usize)
+        pal_states.push(st)
+        unique.insert(st)
+        off += 8usize
+    }
+
+    let n_cols = usize(size) * usize(size)
+    var non_air_cols: usize = 0usize
+    var sky_lit_surface: usize = 0usize
+    var has_lava = false
+    var has_cavern_air = false
+    var max_spans: u16 = 0u16
+    for ci in 0..n_cols {
+        check(off + 2usize <= bytes.len(), "{label}: truncated col {ci} count")
+        let sc = read_u16_le(bytes, off)
+        off += 2usize
+        check(sc >= 1u16, "{label}: empty col {ci}")
+        if sc > max_spans { max_spans = sc }
+        var expected_top = u32.wrap(expect_h)
+        var seen_solid = false
+        var seen_air_below_solid = false
+        for j in 0..usize(sc) {
+            check(off + 8usize <= bytes.len(), "{label}: truncated col {ci} span {j}")
+            let w = read_u64_le(bytes, off)
+            off += 8usize
+            let p_idx = usize.wrap(w & 0xFFFFu64)
+            let sh = u32.wrap((w >> 16u64) & 0xFFFFu64)
+            let bot = u32.wrap((w >> 32u64) & 0xFFFFu64)
+            let sky = u8.wrap((w >> 48u64) & 0xFFu64)
+            let blk = u8.wrap((w >> 56u64) & 0xFFu64)
+            check(p_idx < pal_states.len(), "{label}: bad palette idx {p_idx}")
+            check(sh >= 1u32, "{label}: zero span height col {ci}")
+            check(bot + sh == expected_top, "{label}: gap/overlap col {ci} span {j}: bot={bot} h={sh} expected_top={expected_top}")
+            expected_top = bot
+            let st = pal_states[p_idx]
+            if st != 0u32 {
+                if not seen_solid and sky == 15u8 {
+                    sky_lit_surface += 1usize
+                }
+                seen_solid = true
+                if blk == 15u8 {
+                    has_lava = true
+                }
+            } else if seen_solid {
+                seen_air_below_solid = true
+            }
+        }
+        check(expected_top == 0u32, "{label}: col {ci} ends at {expected_top}, not 0")
+        if seen_solid { non_air_cols += 1usize }
+        if seen_air_below_solid { has_cavern_air = true }
+    }
+    check(off == bytes.len(), "{label}: trailing bytes off={off} len={bytes.len()}")
+    return Stats {
+        non_air_cols: non_air_cols,
+        sky_lit_surface: sky_lit_surface,
+        has_lava: has_lava,
+        has_cavern_air: has_cavern_air,
+        pal_count: pal_count,
+        max_spans: max_spans,
+        unique_states: unique.len(),
+    }
+}
+
+fn source_json(kind: str, preset: str?) -> Json {
+    var members = List<Member>()
+    members.push(Member { key: String("type"), value: Json.Str(String(kind)) })
+    if let p = preset {
+        members.push(Member { key: String("preset"), value: Json.Str(String(p)) })
+    }
+    return Json.Object(members)
+}
+
+fn run_one(pool: mut LodPool, spec: LodDimSpec, label: String, min_x: i32, min_z: i32, step: i32) -> Stats {
+    let size = LOD_GRID_SIZE
+    let n_cols = usize.wrap(size * size)
+    var covered = List<u8>()
+    var cols = List<List<u64>>()
+    for _ in 0..n_cols {
+        covered.push(0u8)
+        cols.push(List<u64>())
+    }
+    let start = unsafe { Instant.now() }
+    let req_id = pool.enqueue(spec.share(), min_x, min_z, step, size, covered, cols, List<u32>(), List<i32>())
+    check(req_id > 0, "{label}: enqueue failed with {req_id}")
+    var out = List<u8>()
+    loop {
+        let st = pool.poll(req_id, mut out)
+        if st == STATUS_OK {
+            break
+        }
+        check(st == STATUS_PENDING, "{label}: poll failed with {st}")
+        unsafe { sleep(1000000) }
+    }
+    let ms = f64.nearest(unsafe { Instant.now() }.nanos_since(start)) / 1000000.0
+    let stats = verify_payload(label, out, spec.min_y, spec.height, spec.sky_light, spec.ceiling)
+    println("{label}: {ms:.1} ms, bytes={out.len()}, pal={stats.pal_count}, unique_states={stats.unique_states}, non_air={stats.non_air_cols}, sky_surf={stats.sky_lit_surface}, max_spans={stats.max_spans}, cavern_air={stats.has_cavern_air}, lava={stats.has_lava}")
+    return stats
+}
+
+pub fn main() {
+    var logs = List<Entry>()
+    let zip = vanilla_data(data_path(), mut logs)!
+    let lang = vanilla_language(zip, mut logs)!
+    let registries = load_registries(vanilla_only(zip.copy()), some(lang), mut logs) ?? panic("registries failed")
+    let table = block_states(registries)!
+    let shared_data = Shared(Data.of_zip(zip))
+
+    var ow_gen = gen_setup(registries, table.copy(), String("minecraft:overworld"), SEED)!
+    ow_gen.min_y = -64
+    ow_gen.height = 384
+    ow_gen.data = some(shared_data.copy())
+    ow_gen.source = some(source_json("minecraft:multi_noise", some("minecraft:overworld")))
+    let ow_spec = LodDimSpec.build(0usize, -64, 384, 63, true, false, false, 0, some(ow_gen), FlatWorld.empty_lit(table.copy(), -64, 24, 0u32, LightStates.with_table(some(table.copy()))))!
+
+    var nether_gen = gen_setup(registries, table.copy(), String("minecraft:nether"), SEED)!
+    nether_gen.min_y = 0
+    nether_gen.height = 128
+    nether_gen.sky_light = false
+    nether_gen.data = some(shared_data.copy())
+    nether_gen.source = some(source_json("minecraft:multi_noise", some("minecraft:nether")))
+    let nether_spec = LodDimSpec.build(1usize, 0, 128, 32, false, true, false, 0, some(nether_gen), FlatWorld.empty_lit(table.copy(), 0, 8, 0u32, LightStates.with_table(some(table.copy()))))!
+
+    var end_gen = gen_setup(registries, table.copy(), String("minecraft:end"), SEED)!
+    end_gen.min_y = 0
+    end_gen.height = 256
+    end_gen.sky_light = false
+    end_gen.data = some(shared_data.copy())
+    end_gen.source = some(source_json("minecraft:the_end", none))
+    let end_spec = LodDimSpec.build(2usize, 0, 256, 0, false, false, false, 0, some(end_gen), FlatWorld.empty_lit(table.copy(), 0, 16, 0u32, LightStates.with_table(some(table.copy()))))!
+
+    let fb = flat_blocks(registries)!
+    let flat_world = FlatWorld.new(fb, table.copy())
+    let flat_spec = LodDimSpec.build(3usize, -64, 384, 0, true, false, true, 0, none, flat_world)!
+
+    var pool = LodPool.new()
+    for step in [1, 2, 4, 8, 16] {
+        let s = run_one(mut pool, ow_spec, "overworld step={step}", 0, 0, step)
+        check(s.non_air_cols == 4096usize, "overworld step={step}: expected solid terrain")
+        check(s.sky_lit_surface == 4096usize, "overworld step={step}: expected sky-lit surface")
+        check(s.unique_states >= 3usize, "overworld step={step}: expected surface rules, got {s.unique_states} states")
+    }
+    for step in [1, 4] {
+        let s = run_one(mut pool, nether_spec, "nether step={step}", 0, 0, step)
+        check(s.non_air_cols == 4096usize, "nether step={step}: expected solid netherrack")
+        check(s.has_cavern_air, "nether step={step}: expected cavern air below roof")
+        check(s.sky_lit_surface == 0usize, "nether step={step}: unexpected sky light")
+    }
+    for step in [1, 4] {
+        let s = run_one(mut pool, end_spec, "end step={step}", 0, 0, step)
+        check(s.non_air_cols > 0usize, "end step={step}: expected main island terrain")
+        check(s.sky_lit_surface == 0usize, "end step={step}: unexpected sky light")
+    }
+    for step in [1, 4] {
+        let s = run_one(mut pool, flat_spec, "flat step={step}", 0, 0, step)
+        check(s.non_air_cols == 4096usize, "flat step={step}: expected flat layers")
+        check(s.sky_lit_surface == 4096usize, "flat step={step}: expected sky-lit flat surface")
+    }
+    pool.close()
+    println("ALL LOD TESTS PASSED")
+}

@@ -14,13 +14,13 @@ pub const ABI_NAME: str = "calcite_v1"
 /// The ABI's major version. A plugin built for another major version is refused at load (D35).
 pub const ABI_MAJOR: u32 = 1
 /// The ABI's minor version. Minor versions only append.
-pub const ABI_MINOR: u32 = 27
+pub const ABI_MINOR: u32 = 28
 /// The version as `major << 16 | minor`, as `abi_version` and `calcite_v1_plugin_abi` give it.
-pub const ABI_VERSION: u32 = 0x1001b
+pub const ABI_VERSION: u32 = 0x1001c
 /// The first ID `event_define` gives a plugin event.
 pub const PLUGIN_EVENT_BASE: u32 = 65536
 /// How many functions the ABI has, which is also the native host table's slot count.
-pub const FN_COUNT: u32 = 431
+pub const FN_COUNT: u32 = 434
 /// How many events the ABI defines.
 pub const EVENT_COUNT: u32 = 82
 /// How many providers the ABI defines.
@@ -10146,6 +10146,29 @@ fn do_live_block_update_player(token: u64, world: World, player: Player, x: i32,
     }
 }
 
+fn do_live_lod_request(token: u64, world: World, min_x: i32, min_z: i32, step: i32, size: i32) ! AbiError {
+    let status = abi.live_lod_request(token, world.raw, min_x, min_z, step, size)
+    if status < 0 {
+        fail AbiError { code: status }
+    }
+}
+
+fn do_live_lod_poll(token: u64, request_id: i32) -> List<u8> ! AbiError {
+    var out: List<u8> = []
+    let status = abi.live_lod_poll(token, request_id, mut out)
+    if status < 0 {
+        fail AbiError { code: status }
+    }
+    return out
+}
+
+fn do_live_lod_cancel(token: u64, request_id: i32) ! AbiError {
+    let status = abi.live_lod_cancel(token, request_id)
+    if status < 0 {
+        fail AbiError { code: status }
+    }
+}
+
 impl RegionCtx {
     /// The host's ABI version. A plugin built against a later minor version checks features before
     /// using functions added since.
@@ -17992,5 +18015,25 @@ impl LiveCtx {
     /// one player, including for blocks inside extra streamed chunks.
     pub fn live_block_update_player(self, world: World, player: Player, x: i32, y: i32, z: i32) ! AbiError {
         try do_live_block_update_player(self.token, world, player, x, y, z)
+    }
+
+    /// Queues an asynchronous LOD section sample for a `size x size` grid starting at `(min_x,
+    /// min_z)` with horizontal block stride `step`. Returns a positive request ID to poll with
+    /// `live_lod_poll` (or a negative status code such as `budget_exceeded` when the queue is
+    /// full).
+    pub fn live_lod_request(self, world: World, min_x: i32, min_z: i32, step: i32, size: i32) ! AbiError {
+        try do_live_lod_request(self.token, world, min_x, min_z, step, size)
+    }
+
+    /// Polls an asynchronous LOD section request started by `live_lod_request`. Writes the compact
+    /// binary LOD section payload on `ok`, returns `pending` while still generating, or `not_found`
+    /// if unknown, cancelled, or already consumed.
+    pub fn live_lod_poll(self, request_id: i32) -> List<u8> ! AbiError {
+        return try do_live_lod_poll(self.token, request_id)
+    }
+
+    /// Cancels a queued or running LOD section request started by `live_lod_request`.
+    pub fn live_lod_cancel(self, request_id: i32) ! AbiError {
+        try do_live_lod_cancel(self.token, request_id)
     }
 }

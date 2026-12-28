@@ -15,13 +15,13 @@ pub const ABI_NAME: str = "calcite_v1"
 /// The ABI's major version. A plugin built for another major version is refused at load (D35).
 pub const ABI_MAJOR: u32 = 1
 /// The ABI's minor version. Minor versions only append.
-pub const ABI_MINOR: u32 = 27
+pub const ABI_MINOR: u32 = 28
 /// The version as `major << 16 | minor`, as `abi_version` and `calcite_v1_plugin_abi` give it.
-pub const ABI_VERSION: u32 = 0x1001b
+pub const ABI_VERSION: u32 = 0x1001c
 /// The first ID `event_define` gives a plugin event.
 pub const PLUGIN_EVENT_BASE: u32 = 65536
 /// How many functions the ABI has, which is also the native host table's slot count.
-pub const FN_COUNT: u32 = 431
+pub const FN_COUNT: u32 = 434
 /// How many events the ABI defines.
 pub const EVENT_COUNT: u32 = 82
 /// How many providers the ABI defines.
@@ -2968,6 +2968,12 @@ pub const FN_LIVE_CHUNK_UNSTREAM: u32 = 428
 pub const FN_LIVE_PLAYER_TRACKING_RANGE: u32 = 429
 /// The `live_block_update_player` function's ID.
 pub const FN_LIVE_BLOCK_UPDATE_PLAYER: u32 = 430
+/// The `live_lod_request` function's ID.
+pub const FN_LIVE_LOD_REQUEST: u32 = 431
+/// The `live_lod_poll` function's ID.
+pub const FN_LIVE_LOD_POLL: u32 = 432
+/// The `live_lod_cancel` function's ID.
+pub const FN_LIVE_LOD_CANCEL: u32 = 433
 
 /// The size of a `Uuid` record, in bytes.
 pub const UUID_SIZE: usize = 16
@@ -8165,6 +8171,9 @@ pub fn fn_info(id: u32) -> FnInfo? {
         428 => some(FnInfo { id: 428, name: "live_chunk_unstream", group: "live", scopes: 64, load_only: false, feature: 14, capability: 31, since_minor: 27, protocol: false, arity: 4, wire: "u64 u64 u64 i32 i32" }),
         429 => some(FnInfo { id: 429, name: "live_player_tracking_range", group: "live", scopes: 64, load_only: false, feature: 14, capability: 31, since_minor: 27, protocol: false, arity: 2, wire: "u64 u64 i32" }),
         430 => some(FnInfo { id: 430, name: "live_block_update_player", group: "live", scopes: 64, load_only: false, feature: 14, capability: 31, since_minor: 27, protocol: false, arity: 5, wire: "u64 u64 u64 i32 i32 i32" }),
+        431 => some(FnInfo { id: 431, name: "live_lod_request", group: "live", scopes: 64, load_only: false, feature: 14, capability: 31, since_minor: 28, protocol: false, arity: 5, wire: "u64 u64 i32 i32 i32 i32" }),
+        432 => some(FnInfo { id: 432, name: "live_lod_poll", group: "live", scopes: 64, load_only: false, feature: 14, capability: 31, since_minor: 28, protocol: false, arity: 3, wire: "u64 i32 mptr len" }),
+        433 => some(FnInfo { id: 433, name: "live_lod_cancel", group: "live", scopes: 64, load_only: false, feature: 14, capability: 31, since_minor: 28, protocol: false, arity: 1, wire: "u64 i32" }),
         _ => none,
     }
 }
@@ -8603,6 +8612,9 @@ pub fn fn_by_name(name: String) -> u32? {
         "live_chunk_unstream" => some(428),
         "live_player_tracking_range" => some(429),
         "live_block_update_player" => some(430),
+        "live_lod_request" => some(431),
+        "live_lod_poll" => some(432),
+        "live_lod_cancel" => some(433),
         _ => none,
     }
 }
@@ -12472,6 +12484,26 @@ pub interface HostV1 {
     fn live_block_update_player(mut self, ctx: CtxToken, world: AbiHandle, player: AbiHandle, x: i32, y: i32, z: i32) -> i32 {
         return STATUS_UNSUPPORTED
     }
+
+    /// Queues an asynchronous LOD section sample for a `size x size` grid starting at `(min_x,
+    /// min_z)` with horizontal block stride `step`. Returns a positive request ID to poll with
+    /// `live_lod_poll` (or a negative status code such as `budget_exceeded` when the queue is
+    /// full).
+    fn live_lod_request(mut self, ctx: CtxToken, world: AbiHandle, min_x: i32, min_z: i32, step: i32, size: i32) -> i32 {
+        return STATUS_UNSUPPORTED
+    }
+
+    /// Polls an asynchronous LOD section request started by `live_lod_request`. Writes the compact
+    /// binary LOD section payload on `ok`, returns `pending` while still generating, or `not_found`
+    /// if unknown, cancelled, or already consumed.
+    fn live_lod_poll(mut self, ctx: CtxToken, request_id: i32, out: mut List<u8>) -> i32 {
+        return STATUS_UNSUPPORTED
+    }
+
+    /// Cancels a queued or running LOD section request started by `live_lod_request`.
+    fn live_lod_cancel(mut self, ctx: CtxToken, request_id: i32) -> i32 {
+        return STATUS_UNSUPPORTED
+    }
 }
 
 fn wire_bool(v: u64) -> bool? {
@@ -12977,6 +13009,9 @@ pub fn dispatch(host: mut dyn HostV1, mem: mut dyn Memory, id: u32, ctx: CtxToke
         428 => call_live_chunk_unstream(mut host, ctx, args),
         429 => call_live_player_tracking_range(mut host, ctx, args),
         430 => call_live_block_update_player(mut host, ctx, args),
+        431 => call_live_lod_request(mut host, ctx, args),
+        432 => call_live_lod_poll(mut host, mut mem, ctx, args),
+        433 => call_live_lod_cancel(mut host, ctx, args),
         _ => STATUS_UNSUPPORTED,
     }
 }
@@ -18767,4 +18802,31 @@ fn call_live_block_update_player(host: mut dyn HostV1, ctx: CtxToken, args: List
     let y = i32.wrap(args[3])
     let z = i32.wrap(args[4])
     return host.live_block_update_player(ctx, world, player, x, y, z)
+}
+
+fn call_live_lod_request(host: mut dyn HostV1, ctx: CtxToken, args: List<u64>) -> i32 {
+    let world = AbiHandle { raw: args[0] }
+    if not world.is(HANDLE_WORLD) {
+        return STATUS_BAD_HANDLE
+    }
+    let min_x = i32.wrap(args[1])
+    let min_z = i32.wrap(args[2])
+    let step = i32.wrap(args[3])
+    let size = i32.wrap(args[4])
+    return host.live_lod_request(ctx, world, min_x, min_z, step, size)
+}
+
+fn call_live_lod_poll(host: mut dyn HostV1, mem: mut dyn Memory, ctx: CtxToken, args: List<u64>) -> i32 {
+    let request_id = i32.wrap(args[0])
+    if not mem.fits(args[1], args[2]) {
+        return STATUS_BAD_ARGUMENT
+    }
+    var out: List<u8> = []
+    let status = host.live_lod_poll(ctx, request_id, mut out)
+    return give(mut host, mut mem, ctx, status, args[1], args[2], out)
+}
+
+fn call_live_lod_cancel(host: mut dyn HostV1, ctx: CtxToken, args: List<u64>) -> i32 {
+    let request_id = i32.wrap(args[0])
+    return host.live_lod_cancel(ctx, request_id)
 }

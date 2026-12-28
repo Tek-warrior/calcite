@@ -32,9 +32,9 @@ extern "C" {
 #endif
 
 #define CALCITE_V1_ABI_MAJOR 1u
-#define CALCITE_V1_ABI_MINOR 27u
-#define CALCITE_V1_ABI_VERSION 0x1001bu
-#define CALCITE_V1_FN_COUNT 431u
+#define CALCITE_V1_ABI_MINOR 28u
+#define CALCITE_V1_ABI_VERSION 0x1001cu
+#define CALCITE_V1_FN_COUNT 434u
 #define CALCITE_V1_PLUGIN_EVENT_BASE 65536u
 
 /* The call succeeded. */
@@ -2296,6 +2296,9 @@ typedef struct CalciteHostV1 {
     int32_t (*live_chunk_unstream)(void* host, uint64_t ctx, uint64_t world, uint64_t player, int32_t chunk_x, int32_t chunk_z);
     int32_t (*live_player_tracking_range)(void* host, uint64_t ctx, uint64_t player, int32_t blocks);
     int32_t (*live_block_update_player)(void* host, uint64_t ctx, uint64_t world, uint64_t player, int32_t x, int32_t y, int32_t z);
+    int32_t (*live_lod_request)(void* host, uint64_t ctx, uint64_t world, int32_t min_x, int32_t min_z, int32_t step, int32_t size);
+    int32_t (*live_lod_poll)(void* host, uint64_t ctx, int32_t request_id, uint8_t* out_ptr, size_t out_cap);
+    int32_t (*live_lod_cancel)(void* host, uint64_t ctx, int32_t request_id);
 } CalciteHostV1;
 
 /* The host's ABI version. A plugin built against a later minor version checks features before
@@ -4275,6 +4278,18 @@ CALCITE_V1_IMPORT("live_player_tracking_range") int32_t calcite_v1_live_player_t
  * player, including for blocks inside extra streamed chunks. (ID 430)
  */
 CALCITE_V1_IMPORT("live_block_update_player") int32_t calcite_v1_live_block_update_player(uint64_t ctx, uint64_t world, uint64_t player, int32_t x, int32_t y, int32_t z);
+/* Queues an asynchronous LOD section sample for a `size x size` grid starting at `(min_x, min_z)`
+ * with horizontal block stride `step`. Returns a positive request ID to poll with `live_lod_poll`
+ * (or a negative status code such as `budget_exceeded` when the queue is full). (ID 431)
+ */
+CALCITE_V1_IMPORT("live_lod_request") int32_t calcite_v1_live_lod_request(uint64_t ctx, uint64_t world, int32_t min_x, int32_t min_z, int32_t step, int32_t size);
+/* Polls an asynchronous LOD section request started by `live_lod_request`. Writes the compact
+ * binary LOD section payload on `ok`, returns `pending` while still generating, or `not_found` if
+ * unknown, cancelled, or already consumed. (ID 432)
+ */
+CALCITE_V1_IMPORT("live_lod_poll") int32_t calcite_v1_live_lod_poll(uint64_t ctx, int32_t request_id, uint8_t* out_ptr, size_t out_cap);
+/* Cancels a queued or running LOD section request started by `live_lod_request`. (ID 433) */
+CALCITE_V1_IMPORT("live_lod_cancel") int32_t calcite_v1_live_lod_cancel(uint64_t ctx, int32_t request_id);
 
 /* Read before anything else. A plugin whose major version differs from the host's is refused with
  * a clear message (D35). Returns The ABI version the plugin was built against, as `major << 16 |

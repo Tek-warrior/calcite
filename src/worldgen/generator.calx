@@ -72,7 +72,7 @@ import worldgen.features.{Catalog, Decoration, Gen, place_feature, place_placed}
 import worldgen.interval.{Thrown}
 import worldgen.jigsaw.{Alias, JigsawConfig, Pools, jigsaw_from, read_saved_element, saved_jigsaw_box, saved_template_box}
 import worldgen.locate.{Nearest, Reach, SavedLook, Wanted, nearest_biome, nearest_map_structure, nearest_structure, wanted_structures}
-import worldgen.material.{CarvingData, Materials, Rules, build_surface_fused_program, collect_material_roots, materials, precompile_materials, precompile_rules, read_rules}
+import worldgen.material.{CarvingData, LodSurfaceEval, Materials, NONE, Rules, build_surface_fused_program, collect_material_roots, materials, precompile_materials, precompile_rules, read_rules}
 import worldgen.pieces.{JigsawPiece, Piece, PieceData, PieceLoads, Start, TemplatePiece, make_box, reloaded_structures, start_of_tag, template_id}
 import worldgen.providers.{Anchor, GenContext, HeightProvider}
 import worldgen.placing.{Placer, decorate_structured, place_in_area}
@@ -81,7 +81,7 @@ import worldgen.predicates.{Readers}
 import worldgen.references.{Refs, StartMap, chunk_key, registry_order}
 import worldgen.region.{Placing, PoiChange, Region, RegionChunk, RegionScratch, SavedLight, packed_heights}
 import worldgen.gpu_program.{FillLayout, GridLayout, GridProgram, translate}
-import worldgen.sampler.{Context, CornerFaces, SharedCornerFaces, SharedQuart2D, corner_values, give_corners, sample, volume}
+import worldgen.sampler.{Context, CornerFaces, SharedCornerFaces, SharedQuart2D, corner_values, fill as fill_density, give_corners, sample, volume}
 import worldgen.secret.{Keyed}
 import worldgen.structure_world.{DEBUG_GEN_DEPTH, DEBUG_GEN_MIN_Y, DEBUG_GEN_SEA_LEVEL, FLAT_GEN_DEPTH, FLAT_GEN_MIN_Y, FLAT_GEN_SEA_LEVEL, StructureWorld}
 import worldgen.debug_gen.{place_debug}
@@ -1395,6 +1395,447 @@ impl Terrain {
         try retrogen_terrain_program(mut f, self.functions.value.program, self.shape, self.mat.value, self.rules.value, self.table, mut ctx, mut chunk_biomes, mut self.biomes, mut self.corners, self.carvers.value, true, self.seed, x, z)
         return (f, upscaled)
     }
+
+    /// `(min_y, height, sea_level, default_block, default_fluid, lava_state)` for LOD sampling.
+    pub fn lod_shape_info(self) -> (i32, i32, i32, u32, u32, u32) {
+        return (self.min_y, self.height, self.shape.sea_level, self.shape.default_block, self.shape.default_fluid, self.shape.lava_state())
+    }
+
+    /// The block-state table used by this dimension's terrain.
+    pub fn lod_table(self) -> BlockStates {
+        return self.table.copy()
+    }
+
+    /// Whether `state` is lava in this dimension's noise settings.
+    pub fn lod_is_lava(self, state: u32) -> bool {
+        return self.shape.is_lava_state(state)
+    }
+
+    /// Generates a single chunk's noise terrain + biome surface rules (skipping carvers for speed)
+    /// for `step == 1` (`detailLevel == 6`) LOD streaming.
+    pub fn lod_make_chunk(mut self, cx: i32, cz: i32) -> (Filled, List<BiomeContainer>) ! Thrown {
+        let p = self.functions.value.program.copy()
+        var quarts = List<i32>()
+        try self.biomes.chunk(p, cx, cz, self.min_y, self.height, mut quarts)
+        let upscaled = try upscale_single_chunk(cx, cz, self.min_y, self.height, quarts, self.biomes.seed, self.table.biome_count())
+        self.ctx.reset()
+        self.ctx.beard = none
+        let levels = match self.levels.take() {
+            some(kept) => kept,
+            none => SurfaceLevels.kept(),
+        }
+        self.ctx.faces = some(match self.faces.take() {
+            some(kept) => kept,
+            none => CornerFaces.new(),
+        })
+        let reused_states = self.free_states.pop()
+        let (made, noise_aquifer) = try fill_noise_with_program(p, self.shape, self.table, mut self.ctx, cx, cz, self.min_y, self.height, levels, reused_states)
+        self.faces = self.ctx.faces.take()
+        var f = made
+        var aquifer = noise_aquifer
+        var chunk_biomes = ChunkBiomes { min_y: self.min_y, height: self.height, sections: upscaled.copy() }
+        let (_, noise_height) = clamped(self.shape, self.min_y, self.height)
+        if noise_height > 0 {
+            try build_surface_fused_program(mut f, p, self.shape, self.mat.value, self.rules.value, self.table, mut self.ctx, mut chunk_biomes, mut aquifer, none, cx, cz)
+        }
+        self.levels = some(aquifer.give_back())
+        return (f, upscaled)
+    }
+
+    /// Returns a `Filled.states` buffer to this `Terrain`'s pool after extracting LOD columns.
+    pub fn recycle_lod_filled(mut self, f: own Filled) {
+        if not f.is_wide() and not f.states.is_empty() {
+            self.free_states.push(f.states)
+        }
+    }
+
+    /// Samples a 16x16 strided tile (`step >= 2`) into `out_cols` (4096-entry section grid at
+    /// `(tile_rx * 16 + tx) * 64 + (tile_rz * 16 + tz)`), skipping cells where `skip[tz * 16 + tx] != 0`.
+    pub fn lod_sample_tile(
+        mut self,
+        tile_min_x: i32,
+        tile_min_z: i32,
+        step: i32,
+        ceiling: bool,
+        sky_lit: bool,
+        skip: List<u8>,
+        pal_states: mut List<u32>,
+        pal_biomes: mut List<i32>,
+        pal_map: mut OpenHashMap<i64, u16>,
+        out_cols: mut List<List<u64>>,
+        default_biome: i32,
+        tile_rx: usize,
+        tile_rz: usize,
+        surf_eval: mut LodSurfaceEval,
+    ) ! Thrown {
+        var uncovered = 0
+        for i in 0..256usize {
+            if skip[i] == 0u8 {
+                uncovered += 1
+            }
+        }
+        if uncovered == 0 {
+            return
+        }
+        let world_min = self.min_y
+        let world_h = self.height
+        let world_top = world_min + world_h
+        let (low, noise_h) = clamped(self.shape, world_min, world_h)
+        let sea = self.shape.sea_level
+        let def_blk = self.shape.default_block
+        let def_fl = self.shape.default_fluid
+        let has_fluid = not self.table.is_air(def_fl)
+        let fl_is_lava = self.shape.is_lava_state(def_fl)
+        let sky_full: u8 = if sky_lit { 15u8 } else { 0u8 }
+
+        if noise_h <= 0 {
+            for tz in 0..16usize {
+                for tx in 0..16usize {
+                    if skip[tz * 16usize + tx] != 0u8 { continue }
+                    let ci = (tile_rx * 16usize + tx) * 64usize + (tile_rz * 16usize + tz)
+                    out_cols[ci].clear()
+                    push_lod_rle(mut out_cols[ci], 0u16, u16.wrap(world_h), 0u16, sky_full, 0u8)
+                }
+            }
+            return
+        }
+
+        let want_sy = if step <= 2 { 4 } else { 8 }
+        let sy = if noise_h % want_sy == 0 { want_sy } else if noise_h % 4 == 0 { 4 } else if noise_h % 2 == 0 { 2 } else { 1 }
+        let p = self.functions.value.program.copy()
+        let fd_root = self.shape.density_root() ?? {
+            for tz in 0..16usize {
+                for tx in 0..16usize {
+                    if skip[tz * 16usize + tx] != 0u8 { continue }
+                    let ci = (tile_rx * 16usize + tx) * 64usize + (tile_rz * 16usize + tz)
+                    out_cols[ci].clear()
+                    push_lod_rle(mut out_cols[ci], 0u16, u16.wrap(world_h), 0u16, sky_full, 0u8)
+                }
+            }
+            return
+        }
+
+        self.ctx.reset()
+        self.ctx.whole = none
+        self.ctx.exact_zero_sign = false
+        let noise_top = low + noise_h
+        let total_ny = noise_h / sy
+        let band_ny_max = (64 / sy).max(8).min(total_ny)
+        var buf = List<f32>()
+        var surf_out = List<u32>()
+
+        if ceiling {
+            // Evaluate all bands top-down so ceiling roof, cavern air, fluid sea, and floor are captured.
+            var grid = List<u8>()
+            for _ in 0..usize.wrap(256 * total_ny) {
+                grid.push(0u8)
+            }
+            var band_hi_y = noise_top
+            var iy_top = total_ny
+            while band_hi_y > low {
+                let bny = iy_top.min(band_ny_max)
+                let bh = bny * sy
+                let band_lo_y = band_hi_y - bh
+                let bv = try volume(16, bny, 16, tile_min_x, band_lo_y, tile_min_z, step, sy, step)
+                let need = usize.wrap(256 * bny)
+                if buf.len() != need {
+                    buf.clear()
+                    for _ in 0..need { buf.push(0.0f32) }
+                }
+                self.ctx.reset()
+                self.ctx.whole = none
+                self.ctx.exact_zero_sign = false
+                try fill_density(p, mut self.ctx, fd_root, mut buf, bv)
+                let y_base = iy_top - bny
+                for tz in 0..16 {
+                    for tx in 0..16 {
+                        let col_i = tx + tz * 16
+                        if skip[usize.wrap(col_i)] != 0u8 { continue }
+                        let src_base = usize.wrap(col_i * bny)
+                        let dst_base = usize.wrap(col_i * total_ny + y_base)
+                        for ly in 0..bny {
+                            let wy = band_lo_y + ly * sy
+                            let val = if buf[src_base + usize.wrap(ly)] > 0.0f32 {
+                                1u8
+                            } else if has_fluid and wy < sea {
+                                2u8
+                            } else {
+                                0u8
+                            }
+                            grid[dst_base + usize.wrap(ly)] = val
+                        }
+                    }
+                }
+                band_hi_y = band_lo_y
+                iy_top -= bny
+            }
+            for tz in 0..16usize {
+                for tx in 0..16usize {
+                    let col_i = tz * 16usize + tx
+                    if skip[col_i] != 0u8 { continue }
+                    let wx = tile_min_x + i32.wrap(tx) * step
+                    let wz = tile_min_z + i32.wrap(tz) * step
+                    let ci = (tile_rx * 16usize + tx) * 64usize + (tile_rz * 16usize + tz)
+                    out_cols[ci].clear()
+                    // Find open cavern floor top for biome/surface rule evaluation.
+                    var saw_air = false
+                    var floor_y = (sea + 8).min(world_top - 1).max(world_min)
+                    var ky = total_ny
+                    while ky > 0 {
+                        ky -= 1
+                        let cell = grid[col_i * usize.wrap(total_ny) + usize.wrap(ky)]
+                        if cell == 0u8 or cell == 2u8 {
+                            saw_air = true
+                        } else if saw_air and cell == 1u8 {
+                            floor_y = low + ky * sy
+                            break
+                        }
+                    }
+                    let raw_b = try self.biomes.at(p, wx >> 2, floor_y >> 2, wz >> 2)
+                    let biome_id = if raw_b >= 0 { raw_b } else { default_biome }
+                    var floor_state = def_blk
+                    match surf_eval.eval(p, self.mat.value, self.rules.value, mut self.ctx, biome_id, wx, wz, floor_y, 1, 0, 0, if floor_y < sea { floor_y + 1 } else { i32.MIN }, mut surf_out) {
+                        ok => {
+                            if not surf_out.is_empty() and surf_out[0] != NONE {
+                                floor_state = surf_out[0]
+                            }
+                        },
+                        err(_) => {},
+                    }
+                    let p_air = intern_lod_pair(mut pal_states, mut pal_biomes, mut pal_map, AIR_STATE, biome_id)
+                    let p_blk = intern_lod_pair(mut pal_states, mut pal_biomes, mut pal_map, def_blk, biome_id)
+                    let p_flr = intern_lod_pair(mut pal_states, mut pal_biomes, mut pal_map, floor_state, biome_id)
+                    let p_fl = if has_fluid { intern_lod_pair(mut pal_states, mut pal_biomes, mut pal_map, def_fl, biome_id) } else { 0u16 }
+                    let fl_blk_light: u8 = if fl_is_lava { 15u8 } else { 0u8 }
+
+                    if world_top > noise_top {
+                        let top_h = u16.wrap(world_top - noise_top)
+                        let bot_r = u16.wrap(noise_top - world_min)
+                        push_lod_rle(mut out_cols[ci], p_air, top_h, bot_r, 0u8, 0u8)
+                    }
+                    var prev_air = false
+                    ky = total_ny
+                    while ky > 0 {
+                        ky -= 1
+                        let cell = grid[col_i * usize.wrap(total_ny) + usize.wrap(ky)]
+                        let wy_lo = low + ky * sy
+                        let bot_r = u16.wrap(wy_lo - world_min)
+                        let sh = u16.wrap(sy)
+                        if cell == 0u8 {
+                            prev_air = true
+                            push_lod_rle(mut out_cols[ci], p_air, sh, bot_r, 0u8, 0u8)
+                        } else if cell == 2u8 {
+                            prev_air = true
+                            push_lod_rle(mut out_cols[ci], p_fl, sh, bot_r, 0u8, fl_blk_light)
+                        } else {
+                            let use_pal = if prev_air { p_flr } else { p_blk }
+                            prev_air = false
+                            push_lod_rle(mut out_cols[ci], use_pal, sh, bot_r, 0u8, 0u8)
+                        }
+                    }
+                    if low > world_min {
+                        push_lod_rle(mut out_cols[ci], p_blk, u16.wrap(low - world_min), 0u16, 0u8, 0u8)
+                    }
+                }
+            }
+            return
+        }
+
+        // Open-sky path (Overworld, End): stop evaluating vertical bands as soon as all uncovered columns hit solid.
+        var top_solid = [i32.MIN; 256]
+        var found = 0
+        var band_hi_y = noise_top
+        while band_hi_y > low and found < uncovered {
+            let rem_ny = (band_hi_y - low) / sy
+            let bny = rem_ny.min(band_ny_max)
+            let bh = bny * sy
+            let band_lo_y = band_hi_y - bh
+            let bv = try volume(16, bny, 16, tile_min_x, band_lo_y, tile_min_z, step, sy, step)
+            let need = usize.wrap(256 * bny)
+            if buf.len() != need {
+                buf.clear()
+                for _ in 0..need { buf.push(0.0f32) }
+            }
+            self.ctx.reset()
+            self.ctx.whole = none
+            self.ctx.exact_zero_sign = false
+            try fill_density(p, mut self.ctx, fd_root, mut buf, bv)
+            for tz in 0..16 {
+                for tx in 0..16 {
+                    let col_i = tx + tz * 16
+                    if skip[usize.wrap(col_i)] != 0u8 or top_solid[usize.wrap(col_i)] != i32.MIN {
+                        continue
+                    }
+                    let src_base = usize.wrap(col_i * bny)
+                    var ly = bny
+                    while ly > 0 {
+                        ly -= 1
+                        if buf[src_base + usize.wrap(ly)] > 0.0f32 {
+                            top_solid[usize.wrap(col_i)] = band_lo_y + ly * sy
+                            found += 1
+                            break
+                        }
+                    }
+                }
+            }
+            band_hi_y = band_lo_y
+        }
+
+        let fl_blk_light: u8 = if fl_is_lava { 15u8 } else { 0u8 }
+        for tz in 0..16usize {
+            for tx in 0..16usize {
+                let col_i = tz * 16usize + tx
+                if skip[col_i] != 0u8 { continue }
+                let wx = tile_min_x + i32.wrap(tx) * step
+                let wz = tile_min_z + i32.wrap(tz) * step
+                let ci = (tile_rx * 16usize + tx) * 64usize + (tile_rz * 16usize + tz)
+                out_cols[ci].clear()
+                let raw_top = top_solid[col_i]
+                if raw_top == i32.MIN {
+                    let sample_y = if has_fluid { sea } else { (world_min + world_h / 2) }
+                    let raw_b = try self.biomes.at(p, wx >> 2, sample_y >> 2, wz >> 2)
+                    let biome_id = if raw_b >= 0 { raw_b } else { default_biome }
+                    let p_air = intern_lod_pair(mut pal_states, mut pal_biomes, mut pal_map, AIR_STATE, biome_id)
+                    if has_fluid and sea > world_min {
+                        let fluid_top = sea.min(world_top)
+                        if fluid_top > world_min {
+                            if world_top > fluid_top {
+                                push_lod_rle(mut out_cols[ci], p_air, u16.wrap(world_top - fluid_top), u16.wrap(fluid_top - world_min), sky_full, 0u8)
+                            }
+                            let p_fl = intern_lod_pair(mut pal_states, mut pal_biomes, mut pal_map, def_fl, biome_id)
+                            push_lod_rle(mut out_cols[ci], p_fl, 1u16, u16.wrap(fluid_top - 1 - world_min), sky_full, fl_blk_light)
+                            if fluid_top - 1 > world_min {
+                                let deep_sky: u8 = if sky_lit { 8u8 } else { 0u8 }
+                                push_lod_rle(mut out_cols[ci], p_fl, u16.wrap(fluid_top - 1 - world_min), 0u16, deep_sky, fl_blk_light)
+                            }
+                        } else {
+                            push_lod_rle(mut out_cols[ci], p_air, u16.wrap(world_h), 0u16, sky_full, 0u8)
+                        }
+                    } else {
+                        push_lod_rle(mut out_cols[ci], p_air, u16.wrap(world_h), 0u16, sky_full, 0u8)
+                    }
+                    continue
+                }
+                let top_y = raw_top.min(world_top - 1).max(world_min)
+                let xm = if tx > 0usize and top_solid[col_i - 1usize] != i32.MIN { top_solid[col_i - 1usize] } else { top_y }
+                let xp = if tx < 15usize and top_solid[col_i + 1usize] != i32.MIN { top_solid[col_i + 1usize] } else { top_y }
+                let zm = if tz > 0usize and top_solid[col_i - 16usize] != i32.MIN { top_solid[col_i - 16usize] } else { top_y }
+                let zp = if tz < 15usize and top_solid[col_i + 16usize] != i32.MIN { top_solid[col_i + 16usize] } else { top_y }
+                let gx = xp - xm
+                let gz = zp - zm
+                let raw_b = try self.biomes.at(p, wx >> 2, top_y >> 2, wz >> 2)
+                let biome_id = if raw_b >= 0 { raw_b } else { default_biome }
+                let under_fluid = has_fluid and top_y < sea
+                let water_y = if under_fluid { top_y + 1 } else { i32.MIN }
+                var top_state = def_blk
+                var sub_state = def_blk
+                match surf_eval.eval(p, self.mat.value, self.rules.value, mut self.ctx, biome_id, wx, wz, top_y, 4, gx, gz, water_y, mut surf_out) {
+                    ok => {
+                        if not surf_out.is_empty() and surf_out[0] != NONE {
+                            top_state = surf_out[0]
+                        }
+                        if surf_out.len() > 1usize and surf_out[1] != NONE {
+                            sub_state = surf_out[1]
+                        }
+                    },
+                    err(_) => {},
+                }
+                let p_air = intern_lod_pair(mut pal_states, mut pal_biomes, mut pal_map, AIR_STATE, biome_id)
+                let p_top = intern_lod_pair(mut pal_states, mut pal_biomes, mut pal_map, top_state, biome_id)
+                let p_sub = intern_lod_pair(mut pal_states, mut pal_biomes, mut pal_map, sub_state, biome_id)
+                let p_blk = intern_lod_pair(mut pal_states, mut pal_biomes, mut pal_map, def_blk, biome_id)
+
+                let terrain_top_excl = top_y + 1
+                var cursor_top = world_top
+                var surf_sky = sky_full
+                if has_fluid and terrain_top_excl < sea {
+                    let fluid_top = sea.min(world_top)
+                    if cursor_top > fluid_top {
+                        push_lod_rle(mut out_cols[ci], p_air, u16.wrap(cursor_top - fluid_top), u16.wrap(fluid_top - world_min), sky_full, 0u8)
+                        cursor_top = fluid_top
+                    }
+                    let w_depth = cursor_top - terrain_top_excl
+                    let p_fl = intern_lod_pair(mut pal_states, mut pal_biomes, mut pal_map, def_fl, biome_id)
+                    if w_depth > 0 {
+                        push_lod_rle(mut out_cols[ci], p_fl, 1u16, u16.wrap(cursor_top - 1 - world_min), sky_full, fl_blk_light)
+                        if w_depth > 1 {
+                            let mid_sky: u8 = if sky_lit { u8.wrap((15 - (w_depth / 2).min(12)).max(2)) } else { 0u8 }
+                            push_lod_rle(mut out_cols[ci], p_fl, u16.wrap(w_depth - 1), u16.wrap(terrain_top_excl - world_min), mid_sky, fl_blk_light)
+                        }
+                        cursor_top = terrain_top_excl
+                    }
+                    surf_sky = if sky_lit { u8.wrap((15 - w_depth.min(13)).max(2)) } else { 0u8 }
+                } else if cursor_top > terrain_top_excl {
+                    push_lod_rle(mut out_cols[ci], p_air, u16.wrap(cursor_top - terrain_top_excl), u16.wrap(terrain_top_excl - world_min), sky_full, 0u8)
+                    cursor_top = terrain_top_excl
+                }
+
+                // Emit top surface layer (1 block exposed to sky/water), optional subsurface (up to 3 blocks), then bedrock/stone fill.
+                let avail = cursor_top - world_min
+                if avail > 0 {
+                    let top_h = 1.min(avail)
+                    push_lod_rle(mut out_cols[ci], p_top, u16.wrap(top_h), u16.wrap(cursor_top - top_h - world_min), surf_sky, 0u8)
+                    cursor_top -= top_h
+                }
+                let avail_sub = cursor_top - world_min
+                if avail_sub > 0 and p_sub != p_blk {
+                    let sub_h = 3.min(avail_sub)
+                    push_lod_rle(mut out_cols[ci], p_sub, u16.wrap(sub_h), u16.wrap(cursor_top - sub_h - world_min), 0u8, 0u8)
+                    cursor_top -= sub_h
+                }
+                if cursor_top > world_min {
+                    push_lod_rle(mut out_cols[ci], p_blk, u16.wrap(cursor_top - world_min), 0u16, 0u8, 0u8)
+                }
+            }
+        }
+    }
+
+    /// Creates a reusable `LodSurfaceEval` bound to this terrain's compiled `Materials` and `Rules`.
+    pub fn lod_surface_eval(self) -> LodSurfaceEval ! Thrown {
+        return try LodSurfaceEval.new(self.mat.value, self.rules.value)
+    }
+}
+
+/// Packs one LOD span into a compact 8-byte word matching the `live_lod_poll` wire layout.
+pub fn pack_lod_span(pal_idx: u16, height: u16, bottom_rel: u16, sky: u8, block: u8) -> u64 {
+    return u64(pal_idx) | (u64(height) << 16u64) | (u64(bottom_rel) << 32u64) | (u64(sky) << 48u64) | (u64(block) << 56u64)
+}
+
+/// Interns `(block_state, biome_id)` into the LOD palette, returning its `u16` index.
+pub fn intern_lod_pair(states: mut List<u32>, biomes: mut List<i32>, map: mut OpenHashMap<i64, u16>, state: u32, biome: i32) -> u16 {
+    let key = i64.wrap((u64(state) << 32u64) | u64(u32.wrap(biome)))
+    if let existing = map.get(key) {
+        return existing
+    }
+    if states.len() >= 65535usize {
+        return 0u16
+    }
+    let idx = u16.wrap(states.len())
+    states.push(state)
+    biomes.push(biome)
+    map.insert(key, idx)
+    return idx
+}
+
+/// Appends a top-down LOD span, merging with the previous span if contiguous with identical palette and light.
+pub fn push_lod_rle(col: mut List<u64>, pal_idx: u16, height: u16, bottom_rel: u16, sky: u8, block: u8) {
+    if height == 0u16 {
+        return
+    }
+    if not col.is_empty() {
+        let last_i = col.len() - 1usize
+        let prev = col[last_i]
+        let p_idx = u16.wrap(prev & 0xFFFFu64)
+        let p_h = u16.wrap((prev >> 16u64) & 0xFFFFu64)
+        let p_bot = u16.wrap((prev >> 32u64) & 0xFFFFu64)
+        let p_sky = u8.wrap((prev >> 48u64) & 0xFFu64)
+        let p_blk = u8.wrap((prev >> 56u64) & 0xFFu64)
+        if p_idx == pal_idx and p_sky == sky and p_blk == block and u32(p_bot) == u32(bottom_rel) + u32(height) and u32(p_h) + u32(height) <= 65535u32 {
+            col[last_i] = pack_lod_span(pal_idx, u16.wrap(u32(p_h) + u32(height)), bottom_rel, sky, block)
+            return
+        }
+    }
+    col.push(pack_lod_span(pal_idx, height, bottom_rel, sky, block))
 }
 
 // Whether every value is a number.

@@ -1,0 +1,777 @@
+/// Asynchronous background LOD sampling pool for Distant Horizons server-side streaming.
+///
+/// Loaded chunks are snapshotted on the tick thread during `live_lod_request`. Any uncovered
+/// columns are generated off-thread by lazy worker threads (`"Lod-Worker-N"`), each keeping its
+/// own `Terrain` and `LodSurfaceEval` per dimension so workers share zero mutable worldgen state.
+module server.lod_jobs
+
+import plugin.abi_v1.{STATUS_BUDGET_EXCEEDED, STATUS_NOT_FOUND, STATUS_OK, STATUS_PENDING}
+import server.log.{Entry}
+import server.threads.{here as thread_plan}
+import std.thread.{Task, set_name as thread_name}
+import world.chunk.{AIR_STATE, BlockStates}
+import world.flat.{FlatWorld}
+import worldgen.generator.{GenSetup, Terrain, intern_lod_pair, push_lod_rle, setup_shared_data}
+import worldgen.material.{LodSurfaceEval}
+import worldgen.terrain.{Filled}
+import world.biome_palette.{BiomeContainer}
+import pack.data.{Data}
+
+/// Maximum number of unconsumed (queued, running, or completed-but-unpolled) LOD requests.
+pub const MAX_LOD_IN_FLIGHT: usize = 256usize
+/// Grid size expected by `Terrain.lod_sample_tile` (4x4 tiles of 16x16).
+pub const LOD_GRID_SIZE: i32 = 64
+const CANCEL_SLOTS: usize = 1024usize
+const LOD_FORMAT_VERSION: u16 = 1u16
+const LOD_FLAG_SKY_LIGHT: u16 = 1u16
+const LOD_FLAG_CEILING: u16 = 2u16
+
+/// Lock-free cancellation table indexed by `request_id & (CANCEL_SLOTS - 1)`.
+/// A slot holds `u32.wrap(request_id)` while active, or `0` once cancelled/completed.
+struct CancelSlots {
+    slots: Shared<List<u32>>
+    ptr: usize
+}
+
+impl CancelSlots {
+    fn new() -> CancelSlots {
+        var data = List<u32>()
+        for _ in 0..CANCEL_SLOTS {
+            data.push(0u32)
+        }
+        let slots = Shared(data)
+        let ptr = unsafe { slots.value.as_ptr().addr() }
+        return CancelSlots { slots: slots, ptr: ptr }
+    }
+
+    fn share(self) -> CancelSlots {
+        return CancelSlots { slots: self.slots.copy(), ptr: self.ptr }
+    }
+
+    fn activate(self, req_id: i32) {
+        let idx = usize.wrap(req_id) & (CANCEL_SLOTS - 1usize)
+        unsafe { self.ptr.to_ptr<u32>().add(idx).atomic_store_release(u32.wrap(req_id)) }
+    }
+
+    fn clear(self, req_id: i32) {
+        let idx = usize.wrap(req_id) & (CANCEL_SLOTS - 1usize)
+        let want = u32.wrap(req_id)
+        unsafe { _ = self.ptr.to_ptr<u32>().add(idx).atomic_cas_acq_rel(want, 0u32) }
+    }
+
+    fn is_cancelled(self, req_id: i32) -> bool {
+        let idx = usize.wrap(req_id) & (CANCEL_SLOTS - 1usize)
+        let cur = unsafe { self.ptr.to_ptr<u32>().add(idx).atomic_load_acquire() }
+        return cur != u32.wrap(req_id)
+    }
+}
+
+/// Immutable per-dimension description shared with LOD workers.
+pub struct LodDimSpec {
+    pub dim_idx: usize
+    pub min_y: i32
+    pub height: i32
+    pub sea_level: i32
+    pub sky_light: bool
+    pub ceiling: bool
+    pub flat: bool
+    pub default_biome: i32
+    pub gen: Shared<GenSetup>?
+    pub data: Shared<Data>?
+    pub flat_states: Shared<List<u32>>
+}
+
+impl LodDimSpec {
+    /// Builds a `LodDimSpec` from a dimension's generator or flat world data.
+    pub fn build(
+        dim_idx: usize,
+        min_y: i32,
+        height: i32,
+        sea_level: i32,
+        sky_light: bool,
+        ceiling: bool,
+        flat: bool,
+        default_biome: i32,
+        gen_opt: GenSetup?,
+        ground: FlatWorld,
+    ) -> LodDimSpec ! String {
+        var flat_states = List<u32>()
+        var resolved_biome = default_biome
+        if flat or gen_opt == none {
+            if let chunk = ground.blocks() {
+                let top_y = min_y + height
+                var y = min_y
+                while y < top_y {
+                    flat_states.push(chunk.block(0, y, 0))
+                    y += 1
+                }
+                resolved_biome = i32.wrap(chunk.biome_at(0, min_y, 0))
+            } else {
+                flat_states = [AIR_STATE; usize.wrap(height.max(0))]
+            }
+        }
+        var shared_gen: Shared<GenSetup>? = none
+        var shared_data: Shared<Data>? = none
+        if not flat {
+            if let g = gen_opt {
+                var lines = List<Entry>()
+                let d = try setup_shared_data(g, mut lines)
+                shared_gen = some(Shared(g.copy()))
+                shared_data = some(d)
+            }
+        }
+        return LodDimSpec {
+            dim_idx: dim_idx,
+            min_y: min_y,
+            height: height,
+            sea_level: sea_level,
+            sky_light: sky_light,
+            ceiling: ceiling,
+            flat: flat or shared_gen == none,
+            default_biome: resolved_biome,
+            gen: shared_gen,
+            data: shared_data,
+            flat_states: Shared(flat_states),
+        }
+    }
+
+    pub fn share(self) -> LodDimSpec {
+        return LodDimSpec {
+            dim_idx: self.dim_idx,
+            min_y: self.min_y,
+            height: self.height,
+            sea_level: self.sea_level,
+            sky_light: self.sky_light,
+            ceiling: self.ceiling,
+            flat: self.flat,
+            default_biome: self.default_biome,
+            gen: if let g = self.gen { some(g.copy()) } else { none },
+            data: if let d = self.data { some(d.copy()) } else { none },
+            flat_states: self.flat_states.copy(),
+        }
+    }
+}
+
+/// Snapshot passed from the tick thread to a worker for one LOD section request.
+struct LodTask {
+    req_id: i32
+    spec: LodDimSpec
+    min_x: i32
+    min_z: i32
+    step: i32
+    size: i32
+    covered: List<u8>
+    cols: List<List<u64>>
+    pal_states: List<u32>
+    pal_biomes: List<i32>
+}
+
+/// Result returned from a worker to the tick thread.
+struct LodDone {
+    req_id: i32
+    bytes: List<u8>
+    ok: bool
+    error: String
+}
+
+/// Per-worker cached terrain and surface evaluator for a single dimension.
+struct WorkerDimCache {
+    dim_idx: usize
+    terrain: Terrain
+    surf_eval: LodSurfaceEval
+    table: BlockStates
+    default_fluid: u32
+    default_fluid_is_lava: bool
+    lava_state: u32
+}
+
+struct LodWorker {
+    tasks: Receiver<LodTask>
+    out: Sender<LodDone>
+    cancel: CancelSlots
+    worker_index: usize
+}
+
+impl Task for LodWorker {
+    fn run(own self) {
+        thread_name("Lod-Worker")
+        var tasks = self.tasks
+        var out = self.out
+        let cancel = self.cancel
+        var dims = List<WorkerDimCache>()
+        loop {
+            let task = tasks.wait() else return
+            if cancel.is_cancelled(task.req_id) {
+                continue
+            }
+            let req_id = task.req_id
+            let done = run_lod_task(task, cancel, mut dims)
+            cancel.clear(req_id)
+            if done.ok or not done.error.is_empty() {
+                out.send(done)
+            }
+        }
+    }
+}
+
+fn find_or_build_dim(dims: mut List<WorkerDimCache>, spec: LodDimSpec) -> usize ! String {
+    for i in 0..dims.len() {
+        if dims[i].dim_idx == spec.dim_idx {
+            return i
+        }
+    }
+    let gen = spec.gen else fail "dimension {spec.dim_idx} has no generator"
+    let data = spec.data else fail "dimension {spec.dim_idx} has no data"
+    let terrain = try Terrain.new(data.value.copy(), gen.value.copy())
+    let surf_eval = match terrain.lod_surface_eval() {
+        ok(ev) => ev,
+        err(t) => fail "{t.exception}: {t.message}",
+    }
+    let (_, _, _, _, def_fl, lava_st) = terrain.lod_shape_info()
+    let table = terrain.lod_table()
+    let fl_is_lava = terrain.lod_is_lava(def_fl)
+    dims.push(WorkerDimCache {
+        dim_idx: spec.dim_idx,
+        terrain: terrain,
+        surf_eval: surf_eval,
+        table: table,
+        default_fluid: def_fl,
+        default_fluid_is_lava: fl_is_lava,
+        lava_state: lava_st,
+    })
+    return dims.len() - 1usize
+}
+
+fn run_lod_task(task: own LodTask, cancel: CancelSlots, dims: mut List<WorkerDimCache>) -> LodDone {
+    let req_id = task.req_id
+    let spec = task.spec
+    let size = task.size
+    let n_cols = usize.wrap(size * size)
+    var cols = task.cols
+    var pal_states = task.pal_states
+    var pal_biomes = task.pal_biomes
+    var pal_map = OpenHashMap<i64, u16>()
+    for i in 0..pal_states.len() {
+        let key = i64.wrap((u64(pal_states[i]) << 32u64) | u64(u32.wrap(pal_biomes[i])))
+        pal_map.insert(key, u16.wrap(i))
+    }
+    if pal_states.is_empty() {
+        _ = intern_lod_pair(mut pal_states, mut pal_biomes, mut pal_map, AIR_STATE, spec.default_biome)
+    }
+
+    if spec.flat {
+        fill_flat_columns(spec, size, task.covered, mut pal_states, mut pal_biomes, mut pal_map, mut cols)
+        let bytes = encode_lod_payload(size, spec.min_y, spec.height, spec.sky_light, spec.ceiling, spec.default_biome, mut pal_states, mut pal_biomes, mut pal_map, mut cols)
+        return LodDone { req_id: req_id, bytes: bytes, ok: true, error: String() }
+    }
+
+    let dim_slot = match find_or_build_dim(mut dims, spec) {
+        ok(idx) => idx,
+        err(msg) => return LodDone { req_id: req_id, bytes: List<u8>(), ok: false, error: msg },
+    }
+    let sky_full: u8 = if spec.sky_light { 15u8 } else { 0u8 }
+
+    if task.step == 1 {
+        let min_cx = task.min_x >> 4
+        let min_cz = task.min_z >> 4
+        let max_cx = (task.min_x + size - 1) >> 4
+        let max_cz = (task.min_z + size - 1) >> 4
+        var cz = min_cz
+        while cz <= max_cz {
+            var cx = min_cx
+            while cx <= max_cx {
+                if cancel.is_cancelled(req_id) {
+                    return LodDone { req_id: req_id, bytes: List<u8>(), ok: false, error: String() }
+                }
+                if chunk_has_uncovered(cx, cz, task.min_x, task.min_z, size, task.covered) {
+                    match dims[dim_slot].terrain.lod_make_chunk(cx, cz) {
+                        ok((f, upscaled)) => {
+                            extract_filled_chunk(
+                                dims[dim_slot].table,
+                                dims[dim_slot].default_fluid,
+                                dims[dim_slot].default_fluid_is_lava,
+                                dims[dim_slot].lava_state,
+                                f,
+                                upscaled,
+                                cx,
+                                cz,
+                                task.min_x,
+                                task.min_z,
+                                size,
+                                spec.min_y,
+                                spec.height,
+                                spec.sky_light,
+                                spec.default_biome,
+                                task.covered,
+                                mut pal_states,
+                                mut pal_biomes,
+                                mut pal_map,
+                                mut cols,
+                            )
+                            dims[dim_slot].terrain.recycle_lod_filled(f)
+                        },
+                        err(t) => return LodDone { req_id: req_id, bytes: List<u8>(), ok: false, error: "{t.exception}: {t.message}" },
+                    }
+                }
+                cx += 1
+            }
+            cz += 1
+        }
+    } else {
+        // `step >= 2`: sample 4x4 tiles of 16x16 using `Terrain.lod_sample_tile`.
+        let tiles = usize.wrap((size / 16).max(1))
+        var skip = List<u8>()
+        for _ in 0..256usize {
+            skip.push(1u8)
+        }
+        for tile_rz in 0..tiles {
+            for tile_rx in 0..tiles {
+                if cancel.is_cancelled(req_id) {
+                    return LodDone { req_id: req_id, bytes: List<u8>(), ok: false, error: String() }
+                }
+                var any_open = false
+                for tz in 0..16usize {
+                    let rz = tile_rz * 16usize + tz
+                    for tx in 0..16usize {
+                        let rx = tile_rx * 16usize + tx
+                        let ci = rx * usize.wrap(size) + rz
+                        let s = if rx < usize.wrap(size) and rz < usize.wrap(size) { task.covered[ci] } else { 1u8 }
+                        skip[tz * 16usize + tx] = s
+                        if s == 0u8 {
+                            any_open = true
+                        }
+                    }
+                }
+                if not any_open {
+                    continue
+                }
+                let tmx = task.min_x + i32.wrap(tile_rx * 16usize) * task.step
+                let tmz = task.min_z + i32.wrap(tile_rz * 16usize) * task.step
+                match dims[dim_slot].terrain.lod_sample_tile(
+                    tmx,
+                    tmz,
+                    task.step,
+                    spec.ceiling,
+                    spec.sky_light,
+                    skip,
+                    mut pal_states,
+                    mut pal_biomes,
+                    mut pal_map,
+                    mut cols,
+                    spec.default_biome,
+                    tile_rx,
+                    tile_rz,
+                    mut dims[dim_slot].surf_eval,
+                ) {
+                    ok => {},
+                    err(t) => return LodDone { req_id: req_id, bytes: List<u8>(), ok: false, error: "{t.exception}: {t.message}" },
+                }
+            }
+        }
+    }
+
+    // Guarantee every column covers `[0, height)` cleanly even if a tile errored partially.
+    for ci in 0..n_cols {
+        if cols[ci].is_empty() {
+            let p_air = intern_lod_pair(mut pal_states, mut pal_biomes, mut pal_map, AIR_STATE, spec.default_biome)
+            push_lod_rle(mut cols[ci], p_air, u16.wrap(spec.height), 0u16, sky_full, 0u8)
+        }
+    }
+
+    let bytes = encode_lod_payload(size, spec.min_y, spec.height, spec.sky_light, spec.ceiling, spec.default_biome, mut pal_states, mut pal_biomes, mut pal_map, mut cols)
+    return LodDone { req_id: req_id, bytes: bytes, ok: true, error: String() }
+}
+
+fn chunk_has_uncovered(cx: i32, cz: i32, min_x: i32, min_z: i32, size: i32, covered: List<u8>) -> bool {
+    let x0 = (cx * 16).max(min_x)
+    let x1 = (cx * 16 + 16).min(min_x + size)
+    let z0 = (cz * 16).max(min_z)
+    let z1 = (cz * 16 + 16).min(min_z + size)
+    var x = x0
+    while x < x1 {
+        var z = z0
+        while z < z1 {
+            let ci = usize.wrap((x - min_x) * size + (z - min_z))
+            if covered[ci] == 0u8 {
+                return true
+            }
+            z += 1
+        }
+        x += 1
+    }
+    return false
+}
+
+fn extract_filled_chunk(
+    table: BlockStates,
+    default_fluid: u32,
+    default_fluid_is_lava: bool,
+    lava_state: u32,
+    f: Filled,
+    upscaled: List<BiomeContainer>,
+    cx: i32,
+    cz: i32,
+    min_x: i32,
+    min_z: i32,
+    size: i32,
+    world_min: i32,
+    world_h: i32,
+    sky_lit: bool,
+    default_biome: i32,
+    covered: List<u8>,
+    pal_states: mut List<u32>,
+    pal_biomes: mut List<i32>,
+    pal_map: mut OpenHashMap<i64, u16>,
+    cols: mut List<List<u64>>,
+) {
+    let sky_full: u8 = if sky_lit { 15u8 } else { 0u8 }
+    let world_top = world_min + world_h
+    let x0 = (cx * 16).max(min_x)
+    let x1 = (cx * 16 + 16).min(min_x + size)
+    let z0 = (cz * 16).max(min_z)
+    let z1 = (cz * 16 + 16).min(min_z + size)
+    var wx = x0
+    while wx < x1 {
+        let lx = wx & 15
+        var wz = z0
+        while wz < z1 {
+            let lz = wz & 15
+            let ci = usize.wrap((wx - min_x) * size + (wz - min_z))
+            if covered[ci] == 0u8 {
+                cols[ci].clear()
+                var above_sky = sky_full
+                var above_blk: u8 = 0u8
+                var wy = world_top
+                while wy > world_min {
+                    wy -= 1
+                    let rel_y = wy - world_min
+                    let state = f.state_at(usize.wrap((rel_y << 8) | (lz << 4) | lx))
+                    let sec_i = usize.wrap(rel_y >> 4)
+                    let biome_id = if sec_i < upscaled.len() {
+                        i32.wrap(upscaled[sec_i].get(lx, wy & 15, lz))
+                    } else {
+                        default_biome
+                    }
+                    let is_lava = state == lava_state or (default_fluid_is_lava and state == default_fluid)
+                    let is_water = (not default_fluid_is_lava) and state == default_fluid and not table.is_air(state)
+                    let span_blk: u8 = if is_lava { 15u8 } else { above_blk }
+                    let p_idx = intern_lod_pair(mut pal_states, mut pal_biomes, mut pal_map, state, biome_id)
+                    push_lod_rle(mut cols[ci], p_idx, 1u16, u16.wrap(rel_y), above_sky, span_blk)
+                    if table.is_air(state) {
+                        above_blk = 0u8
+                    } else if is_lava {
+                        above_sky = 0u8
+                        above_blk = 15u8
+                    } else if is_water {
+                        if sky_lit {
+                            above_sky = if above_sky > 2u8 { above_sky - 1u8 } else { 2u8 }
+                        } else {
+                            above_sky = 0u8
+                        }
+                        above_blk = 0u8
+                    } else {
+                        above_sky = 0u8
+                        above_blk = 0u8
+                    }
+                }
+            }
+            wz += 1
+        }
+        wx += 1
+    }
+}
+
+fn fill_flat_columns(
+    spec: LodDimSpec,
+    size: i32,
+    covered: List<u8>,
+    pal_states: mut List<u32>,
+    pal_biomes: mut List<i32>,
+    pal_map: mut OpenHashMap<i64, u16>,
+    cols: mut List<List<u64>>,
+) {
+    let sky_full: u8 = if spec.sky_light { 15u8 } else { 0u8 }
+    let n_cols = usize.wrap(size * size)
+    let h = usize.wrap(spec.height.max(0))
+    var template = List<u64>()
+    var above_sky = sky_full
+    var y = h
+    while y > 0usize {
+        y -= 1usize
+        let st = if y < spec.flat_states.value.len() { spec.flat_states.value[y] } else { AIR_STATE }
+        let p_idx = intern_lod_pair(mut pal_states, mut pal_biomes, mut pal_map, st, spec.default_biome)
+        push_lod_rle(mut template, p_idx, 1u16, u16.wrap(y), above_sky, 0u8)
+        if st != AIR_STATE {
+            above_sky = 0u8
+        }
+    }
+    if template.is_empty() and h > 0usize {
+        let p_air = intern_lod_pair(mut pal_states, mut pal_biomes, mut pal_map, AIR_STATE, spec.default_biome)
+        push_lod_rle(mut template, p_air, u16.wrap(h), 0u16, sky_full, 0u8)
+    }
+    for ci in 0..n_cols {
+        if covered[ci] == 0u8 {
+            cols[ci] = template.copy()
+        }
+    }
+}
+
+fn push_u16_le(out: mut List<u8>, v: u16) {
+    out.push(u8.wrap(v & 0xFFu16))
+    out.push(u8.wrap((u32(v) >> 8u32) & 0xFFu32))
+}
+
+fn push_u32_le(out: mut List<u8>, v: u32) {
+    out.push(u8.wrap(v & 0xFFu32))
+    out.push(u8.wrap((v >> 8u32) & 0xFFu32))
+    out.push(u8.wrap((v >> 16u32) & 0xFFu32))
+    out.push(u8.wrap((v >> 24u32) & 0xFFu32))
+}
+
+fn push_u64_le(out: mut List<u8>, v: u64) {
+    push_u32_le(mut out, u32.wrap(v & 0xFFFFFFFFu64))
+    push_u32_le(mut out, u32.wrap((v >> 32u64) & 0xFFFFFFFFu64))
+}
+
+/// Encodes a completed LOD section into the compact binary format returned by `live_lod_poll`.
+pub fn encode_lod_payload(
+    size: i32,
+    min_y: i32,
+    height: i32,
+    sky_light: bool,
+    ceiling: bool,
+    default_biome: i32,
+    pal_states: mut List<u32>,
+    pal_biomes: mut List<i32>,
+    pal_map: mut OpenHashMap<i64, u16>,
+    cols: mut List<List<u64>>,
+) -> List<u8> {
+    let n_cols = usize.wrap(size * size)
+    for ci in 0..n_cols {
+        if cols[ci].is_empty() {
+            let p_air = intern_lod_pair(mut pal_states, mut pal_biomes, mut pal_map, AIR_STATE, default_biome)
+            let sky_full: u8 = if sky_light { 15u8 } else { 0u8 }
+            push_lod_rle(mut cols[ci], p_air, u16.wrap(height), 0u16, sky_full, 0u8)
+        }
+    }
+    var flags: u16 = 0u16
+    if sky_light { flags |= LOD_FLAG_SKY_LIGHT }
+    if ceiling { flags |= LOD_FLAG_CEILING }
+    var out = List<u8>()
+    push_u16_le(mut out, LOD_FORMAT_VERSION)
+    push_u16_le(mut out, u16.wrap(size))
+    push_u32_le(mut out, u32.wrap(min_y))
+    push_u16_le(mut out, u16.wrap(height))
+    push_u16_le(mut out, flags)
+    push_u32_le(mut out, u32.wrap(pal_states.len()))
+    for i in 0..pal_states.len() {
+        push_u32_le(mut out, pal_states[i])
+        push_u32_le(mut out, u32.wrap(pal_biomes[i]))
+    }
+    for ci in 0..n_cols {
+        push_u16_le(mut out, u16.wrap(cols[ci].len()))
+        for j in 0..cols[ci].len() {
+            push_u64_le(mut out, cols[ci][j])
+        }
+    }
+    return out
+}
+
+/// Manages lazy background LOD workers and tracks active/ready requests by ID.
+pub struct LodPool {
+    next_id: i32 = 1
+    dims: Map<usize, LodDimSpec> = Map<usize, LodDimSpec>()
+    pending: Set<i32> = Set<i32>()
+    ready: Map<i32, List<u8>> = Map<i32, List<u8>>()
+    errors: Map<i32, String> = Map<i32, String>()
+    to_tasks: Sender<LodTask>? = none
+    task_rx: Receiver<LodTask>? = none
+    done_tx: Sender<LodDone>? = none
+    done_rx: Receiver<LodDone>? = none
+    cancel: CancelSlots? = none
+    workers: List<Thread> = List<Thread>()
+}
+
+impl LodPool {
+    pub fn new() -> LodPool {
+        return LodPool { cancel: some(CancelSlots.new()) }
+    }
+
+    pub fn dim_spec(self, dim_idx: usize) -> LodDimSpec? {
+        if let s = self.dims.find(dim_idx) {
+            return some(s.share())
+        }
+        return none
+    }
+
+    pub fn set_dim_spec(mut self, spec: own LodDimSpec) {
+        self.dims.insert(spec.dim_idx, spec)
+    }
+
+    fn ensure_cancel(mut self) -> CancelSlots {
+        if let c = self.cancel {
+            return c.share()
+        }
+        let c = CancelSlots.new()
+        let out = c.share()
+        self.cancel = some(c)
+        return out
+    }
+
+    fn ensure_workers(mut self) {
+        if not self.workers.is_empty() {
+            return
+        }
+        let cancel = self.ensure_cancel()
+        let plan = thread_plan(0)
+        let want = (plan.cpus / 2usize).max(2usize).min(8usize)
+        let rx = Receiver<LodTask>()
+        let tx = rx.sender()
+        let done_rx = Receiver<LodDone>()
+        let done_tx = done_rx.sender()
+        for i in 0..want {
+            let t = unsafe {
+                Thread.spawn(LodWorker {
+                    tasks: rx.share(),
+                    out: done_tx.share(),
+                    cancel: cancel.share(),
+                    worker_index: i + 1usize,
+                })
+            }
+            self.workers.push(t)
+        }
+        self.to_tasks = some(tx)
+        self.task_rx = some(rx)
+        self.done_tx = some(done_tx)
+        self.done_rx = some(done_rx)
+    }
+
+    fn drain_done(mut self) {
+        var rx = self.done_rx.take() else return
+        while let done = rx.next() {
+            if self.pending.contains(done.req_id) {
+                self.pending.remove(done.req_id)
+                if done.ok {
+                    self.ready.insert(done.req_id, done.bytes)
+                } else if not done.error.is_empty() {
+                    self.errors.insert(done.req_id, done.error)
+                }
+            }
+        }
+        self.done_rx = some(rx)
+    }
+
+    fn alloc_id(mut self) -> i32 {
+        var id = self.next_id
+        if id <= 0 or id >= i32.MAX - 1 {
+            id = 1
+        }
+        self.next_id = id + 1
+        return id
+    }
+
+    /// Stores an already-complete section (e.g. 100% loaded chunks) with no worker dispatch.
+    pub fn store_ready(mut self, bytes: own List<u8>) -> i32 {
+        self.drain_done()
+        if self.pending.len() + self.ready.len() >= MAX_LOD_IN_FLIGHT {
+            return STATUS_BUDGET_EXCEEDED
+        }
+        let id = self.alloc_id()
+        self.ready.insert(id, bytes)
+        return id
+    }
+
+    /// Enqueues a section with uncovered columns onto the background worker pool.
+    pub fn enqueue(
+        mut self,
+        spec: own LodDimSpec,
+        min_x: i32,
+        min_z: i32,
+        step: i32,
+        size: i32,
+        covered: own List<u8>,
+        cols: own List<List<u64>>,
+        pal_states: own List<u32>,
+        pal_biomes: own List<i32>,
+    ) -> i32 {
+        self.drain_done()
+        if self.pending.len() + self.ready.len() >= MAX_LOD_IN_FLIGHT {
+            return STATUS_BUDGET_EXCEEDED
+        }
+        self.ensure_workers()
+        let id = self.alloc_id()
+        let cancel = self.ensure_cancel()
+        cancel.activate(id)
+        self.pending.insert(id)
+        if let tx = self.to_tasks.take() {
+            var sender = tx
+            sender.send(LodTask {
+                req_id: id,
+                spec: spec,
+                min_x: min_x,
+                min_z: min_z,
+                step: step,
+                size: size,
+                covered: covered,
+                cols: cols,
+                pal_states: pal_states,
+                pal_biomes: pal_biomes,
+            })
+            self.to_tasks = some(sender)
+        }
+        return id
+    }
+
+    /// Polls a request ID: writes bytes and returns `STATUS_OK`, `STATUS_PENDING`, or `STATUS_NOT_FOUND`.
+    pub fn poll(mut self, req_id: i32, out: mut List<u8>) -> i32 {
+        self.drain_done()
+        if let bytes = self.ready.remove(req_id) {
+            out.extend(bytes)
+            return STATUS_OK
+        }
+        if self.errors.remove(req_id) != none {
+            return STATUS_NOT_FOUND
+        }
+        if self.pending.contains(req_id) {
+            return STATUS_PENDING
+        }
+        return STATUS_NOT_FOUND
+    }
+
+    /// Cancels a pending or completed request.
+    pub fn cancel_req(mut self, req_id: i32) -> i32 {
+        self.drain_done()
+        let was_pending = self.pending.contains(req_id)
+        if was_pending {
+            self.pending.remove(req_id)
+        }
+        let was_ready = self.ready.remove(req_id) != none
+        let was_err = self.errors.remove(req_id) != none
+        if let c = self.cancel {
+            c.clear(req_id)
+        }
+        if was_pending or was_ready or was_err {
+            return STATUS_OK
+        }
+        return STATUS_NOT_FOUND
+    }
+
+    /// Shuts down all background workers cleanly.
+    pub fn close(mut self) {
+        if let c = self.cancel {
+            for i in 0..CANCEL_SLOTS {
+                unsafe { c.ptr.to_ptr<u32>().add(i).atomic_store_release(0u32) }
+            }
+        }
+        self.pending.clear()
+        self.ready.clear()
+        self.errors.clear()
+        self.to_tasks = none
+        self.task_rx = none
+        while let t = self.workers.pop() {
+            t.join()
+        }
+        self.done_tx = none
+        self.done_rx = none
+    }
+}

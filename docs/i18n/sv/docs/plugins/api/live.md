@@ -2468,3 +2468,61 @@ int32_t calcite_v1_live_block_update_player(uint64_t ctx, uint64_t world, uint64
 | `z` | `i32` | Blockets Z-koordinat. |
 
 Returnerar 0 vid framgång.
+
+## live_lod_request
+
+Köar en asynkron LOD-sektionssampling för ett `size x size`-rutnät med start i `(min_x, min_z)` och horisontellt steg `step`. Returnerar ett positivt begärans-ID för `live_lod_poll` (eller en negativ status som `budget_exceeded` när kön är full).
+
+| Id | Sedan | Omfång | Behörighet | Funktion | API |
+| --- | --- | --- | --- | --- | --- |
+| 431 | 1.28 | live | `live` | `live` | versionstålig |
+
+```c
+int32_t calcite_v1_live_lod_request(uint64_t ctx, uint64_t world, int32_t min_x, int32_t min_z, int32_t step, int32_t size);
+```
+
+| Parameter | Typ | Beskrivning |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | Världen som LOD-terräng ska samplas från. |
+| `min_x` | `i32` | Minsta X-koordinat i världsblock. |
+| `min_z` | `i32` | Minsta Z-koordinat i världsblock. |
+| `step` | `i32` | Horisontell blocksteglängd (tvåpotens i 1..=1024). |
+| `size` | `i32` | Rutnätets bredd och djup i celler (måste vara 64). |
+
+Returnerar 0 vid framgång.
+
+## live_lod_poll
+
+Pollar en asynkron LOD-sektionsbegäran startad av `live_lod_request`. Skriver den kompakta binära LOD-datan vid `ok`, returnerar `pending` medan den genereras eller `not_found` om den är okänd, avbruten eller redan förbrukad.
+
+| Id | Sedan | Omfång | Behörighet | Funktion | API |
+| --- | --- | --- | --- | --- | --- |
+| 432 | 1.28 | live | `live` | `live` | versionstålig |
+
+```c
+int32_t calcite_v1_live_lod_poll(uint64_t ctx, int32_t request_id, uint8_t* out_ptr, size_t out_cap);
+```
+
+| Parameter | Typ | Beskrivning |
+| --- | --- | --- |
+| `request_id` | `i32` | Det positiva begärans-ID som returnerades av `live_lod_request`. |
+
+Resultat: `bytes`. Kompakt binär LOD-sektionsdata när den är klar.
+
+## live_lod_cancel
+
+Avbryter en LOD-sektionsbegäran i kö eller under körning som startades av `live_lod_request`.
+
+| Id | Sedan | Omfång | Behörighet | Funktion | API |
+| --- | --- | --- | --- | --- | --- |
+| 433 | 1.28 | live | `live` | `live` | versionstålig |
+
+```c
+int32_t calcite_v1_live_lod_cancel(uint64_t ctx, int32_t request_id);
+```
+
+| Parameter | Typ | Beskrivning |
+| --- | --- | --- |
+| `request_id` | `i32` | Det positiva begärans-ID som returnerades av `live_lod_request`. |
+
+Returnerar 0 vid framgång.

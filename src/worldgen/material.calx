@@ -4044,6 +4044,77 @@ pub fn top_material<B: BlockBiomes>(f: Filled, functions: mut Functions, mat: Ma
     return col.made[0]
 }
 
+/// Single-biome `BlockBiomes` adapter used for fast distant-LOD surface rule evaluation.
+pub struct FixedBlockBiome {
+    pub id: i32
+}
+
+impl BlockBiomes for FixedBlockBiome {
+    fn biome(mut self, p: Program, x: i32, y: i32, z: i32) -> i32 ! Thrown {
+        _ = p
+        _ = x
+        _ = y
+        _ = z
+        return self.id
+    }
+
+    fn possible(mut self) -> List<i32> ! Thrown {
+        return [self.id]
+    }
+
+    fn cheap_column_biomes(self) -> bool {
+        return true
+    }
+}
+
+/// Reusable state for `lod_surface_blocks`, avoiding per-column ore/cursor allocations.
+pub struct LodSurfaceEval {
+    compiled: Compiled
+    cur: Cursor
+}
+
+impl LodSurfaceEval {
+    pub fn new(mat: Materials, rules: Rules) -> LodSurfaceEval ! Thrown {
+        let dummy = try volume(1, 1, 1, 0, 0, 0, 1, 1, 1)
+        var ores = List<OreBuffers>()
+        for _ in 0..rules.ores.len() {
+            ores.push(OreBuffers { density: 0, richness: 0, gap: 0, pos_vol: dummy, density_values: [] })
+        }
+        var c = Compiled { narrowed: dummy, preliminary_volume: dummy, preliminary: 0, preliminary_thrown: none, ores: ores, ore_random: rules.ore_random }
+        match compiled_sampler(mat.preliminary_compiled) {
+            ok(s) => c.preliminary = s,
+            err(thrown) => c.preliminary_thrown = some(thrown),
+        }
+        return LodSurfaceEval { compiled: c, cur: cursor(rules) }
+    }
+
+    /// Evaluates precompiled surface material rules on `[top_y - depth + 1 ..= top_y]` (top-down order
+    /// written into `out`, using `NONE` where no rule matched).
+    pub fn eval(mut self, p: Program, mat: Materials, rules: Rules, ctx: mut Context, target_biome: i32, bx: i32, bz: i32, top_y: i32, depth: i32, gx: i32, gz: i32, water_y: i32, out: mut List<u32>) ! Thrown {
+        let n = depth.max(1)
+        let bot_y = top_y - n + 1
+        var biomes = FixedBlockBiome { id: target_biome }
+        self.compiled.narrowed = try volume(1, 1, 1, bx, top_y, bz, 1, 1, 1)
+        self.compiled.preliminary_volume = try volume(1, 1, 1, bx, 0, bz, 1, 1, 1)
+        self.cur.verdicts.clear()
+        self.cur.possible_known = false
+        self.cur.preliminary_filled = false
+        self.cur.min_at = -1
+        self.cur.secondary_at = -1
+        self.cur.update_xz(mat, bx, bz, gx, gz)
+        var col = Runs.new(bot_y, n)
+        col.add(top_y, bot_y, 1, water_y)
+        var all = col.spans()
+        try apply_spans(rules, rules.rules, self.compiled, mat, p, mut biomes, mut self.cur, mut col, mut ctx, rules.root, mut all)
+        out.clear()
+        var i = n
+        while i > 0 {
+            i -= 1
+            out.push(col.made[usize.wrap(i)])
+        }
+    }
+}
+
 /// Whether the section `s` of the chunk has a block that isn't air: `hasOnlyAir`, negated.
 pub fn filled_section(f: Filled, states: BlockStates, s: i32) -> bool {
     let start = usize.wrap(s) * 4096

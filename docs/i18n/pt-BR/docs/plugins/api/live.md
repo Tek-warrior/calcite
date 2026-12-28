@@ -2468,3 +2468,61 @@ int32_t calcite_v1_live_block_update_player(uint64_t ctx, uint64_t world, uint64
 | `z` | `i32` | Coordenada Z do bloco. |
 
 Retorna 0 se a operação for bem-sucedida.
+
+## live_lod_request
+
+Enfileira uma amostra assíncrona de seção LOD para uma grade `size x size` iniciando em `(min_x, min_z)` com passo horizontal `step`. Retorna um ID positivo para consultar com `live_lod_poll` (ou um status negativo como `budget_exceeded` quando a fila está cheia).
+
+| ID | Desde | Escopos | Capacidade | Recurso | API |
+| --- | --- | --- | --- | --- | --- |
+| 431 | 1.28 | live | `live` | `live` | independente da versão do protocolo |
+
+```c
+int32_t calcite_v1_live_lod_request(uint64_t ctx, uint64_t world, int32_t min_x, int32_t min_z, int32_t step, int32_t size);
+```
+
+| Parâmetro | Tipo | Descrição |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | O mundo do qual amostrar o terreno LOD. |
+| `min_x` | `i32` | Coordenada X mínima de bloco no mundo. |
+| `min_z` | `i32` | Coordenada Z mínima de bloco no mundo. |
+| `step` | `i32` | Passo horizontal em blocos (potência de dois em 1..=1024). |
+| `size` | `i32` | Largura e profundidade da grade em células (deve ser 64). |
+
+Retorna 0 se a operação for bem-sucedida.
+
+## live_lod_poll
+
+Consulta uma solicitação assíncrona de seção LOD iniciada por `live_lod_request`. Grava o payload binário compacto ao concluir (`ok`), retorna `pending` enquanto gera ou `not_found` se desconhecida, cancelada ou já consumida.
+
+| ID | Desde | Escopos | Capacidade | Recurso | API |
+| --- | --- | --- | --- | --- | --- |
+| 432 | 1.28 | live | `live` | `live` | independente da versão do protocolo |
+
+```c
+int32_t calcite_v1_live_lod_poll(uint64_t ctx, int32_t request_id, uint8_t* out_ptr, size_t out_cap);
+```
+
+| Parâmetro | Tipo | Descrição |
+| --- | --- | --- |
+| `request_id` | `i32` | O ID positivo da solicitação retornado por `live_lod_request`. |
+
+Resultado: `bytes`. Payload binário compacto da seção LOD quando pronto.
+
+## live_lod_cancel
+
+Cancela uma solicitação de seção LOD na fila ou em execução iniciada por `live_lod_request`.
+
+| ID | Desde | Escopos | Capacidade | Recurso | API |
+| --- | --- | --- | --- | --- | --- |
+| 433 | 1.28 | live | `live` | `live` | independente da versão do protocolo |
+
+```c
+int32_t calcite_v1_live_lod_cancel(uint64_t ctx, int32_t request_id);
+```
+
+| Parâmetro | Tipo | Descrição |
+| --- | --- | --- |
+| `request_id` | `i32` | O ID positivo da solicitação retornado por `live_lod_request`. |
+
+Retorna 0 se a operação for bem-sucedida.

@@ -2468,3 +2468,61 @@ int32_t calcite_v1_live_block_update_player(uint64_t ctx, uint64_t world, uint64
 | `z` | `i32` | Blokkens Z-koordinat. |
 
 Returnerer 0 når kallet lykkes.
+
+## live_lod_request
+
+Legger en asynkron LOD-seksjonsprøve i kø for et `size x size`-rutenett som starter ved `(min_x, min_z)` med horisontal steglengde `step`. Returnerer en positiv forespørsels-ID for `live_lod_poll` (eller en negativ status som `budget_exceeded` når køen er full).
+
+| ID | Siden | Kontekster | Rettighet | Funksjon | API |
+| --- | --- | --- | --- | --- | --- |
+| 431 | 1.28 | live | `live` | `live` | versjonsuavhengig |
+
+```c
+int32_t calcite_v1_live_lod_request(uint64_t ctx, uint64_t world, int32_t min_x, int32_t min_z, int32_t step, int32_t size);
+```
+
+| Parameter | Type | Beskrivelse |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | Verdenen det skal prøvetas LOD-terreng fra. |
+| `min_x` | `i32` | Minste X-koordinat i verdensblokker. |
+| `min_z` | `i32` | Minste Z-koordinat i verdensblokker. |
+| `step` | `i32` | Horisontal blokksteglengde (toerpotens i 1..=1024). |
+| `size` | `i32` | Rutenettets bredde og dybde i celler (må være 64). |
+
+Returnerer 0 når kallet lykkes.
+
+## live_lod_poll
+
+Sjekker en asynkron LOD-seksjonsforespørsel startet av `live_lod_request`. Skriver den kompakte binære LOD-nyttelasten ved `ok`, returnerer `pending` mens den genereres, eller `not_found` hvis den er ukjent, avbrutt eller allerede hentet.
+
+| ID | Siden | Kontekster | Rettighet | Funksjon | API |
+| --- | --- | --- | --- | --- | --- |
+| 432 | 1.28 | live | `live` | `live` | versjonsuavhengig |
+
+```c
+int32_t calcite_v1_live_lod_poll(uint64_t ctx, int32_t request_id, uint8_t* out_ptr, size_t out_cap);
+```
+
+| Parameter | Type | Beskrivelse |
+| --- | --- | --- |
+| `request_id` | `i32` | Den positive forespørsels-ID-en returnert av `live_lod_request`. |
+
+Resultat: `bytes`. Kompakt binær LOD-seksjonsnyttelast når den er klar.
+
+## live_lod_cancel
+
+Avbryter en LOD-seksjonsforespørsel i kø eller under kjøring startet av `live_lod_request`.
+
+| ID | Siden | Kontekster | Rettighet | Funksjon | API |
+| --- | --- | --- | --- | --- | --- |
+| 433 | 1.28 | live | `live` | `live` | versjonsuavhengig |
+
+```c
+int32_t calcite_v1_live_lod_cancel(uint64_t ctx, int32_t request_id);
+```
+
+| Parameter | Type | Beskrivelse |
+| --- | --- | --- |
+| `request_id` | `i32` | Den positive forespørsels-ID-en returnert av `live_lod_request`. |
+
+Returnerer 0 når kallet lykkes.

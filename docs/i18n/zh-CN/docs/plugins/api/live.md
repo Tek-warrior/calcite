@@ -2468,3 +2468,61 @@ int32_t calcite_v1_live_block_update_player(uint64_t ctx, uint64_t world, uint64
 | `z` | `i32` | 方块的 Z 坐标。 |
 
 成功时返回 0。
+
+## live_lod_request
+
+为从 `(min_x, min_z)` 开始、水平步长为 `step` 的 `size x size` 网格提交异步 LOD 区块采样请求。返回正数请求 ID 供 `live_lod_poll` 轮询（队列满时返回 `budget_exceeded` 等负状态码）。
+
+| ID | 引入版本 | 作用域 | 能力 | 特性 | API |
+| --- | --- | --- | --- | --- | --- |
+| 431 | 1.28 | live | `live` | `live` | 不绑定协议版本 |
+
+```c
+int32_t calcite_v1_live_lod_request(uint64_t ctx, uint64_t world, int32_t min_x, int32_t min_z, int32_t step, int32_t size);
+```
+
+| 参数 | 类型 | 说明 |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | 要采样 LOD 地形的世界。 |
+| `min_x` | `i32` | 世界方块最小 X 坐标。 |
+| `min_z` | `i32` | 世界方块最小 Z 坐标。 |
+| `step` | `i32` | 水平方块步长（1..=1024 内的 2 的幂）。 |
+| `size` | `i32` | 网格宽高单元数（必须为 64）。 |
+
+成功时返回 0。
+
+## live_lod_poll
+
+轮询由 `live_lod_request` 启动的异步 LOD 区块请求。就绪时返回 `ok` 并写入紧凑二进制数据，生成中返回 `pending`，未知、已取消或已读取时返回 `not_found`。
+
+| ID | 引入版本 | 作用域 | 能力 | 特性 | API |
+| --- | --- | --- | --- | --- | --- |
+| 432 | 1.28 | live | `live` | `live` | 不绑定协议版本 |
+
+```c
+int32_t calcite_v1_live_lod_poll(uint64_t ctx, int32_t request_id, uint8_t* out_ptr, size_t out_cap);
+```
+
+| 参数 | 类型 | 说明 |
+| --- | --- | --- |
+| `request_id` | `i32` | `live_lod_request` 返回的正数请求 ID。 |
+
+结果： `bytes`. 就绪时的紧凑二进制 LOD 区块负载。
+
+## live_lod_cancel
+
+取消由 `live_lod_request` 启动的排队中或执行中的 LOD 区块请求。
+
+| ID | 引入版本 | 作用域 | 能力 | 特性 | API |
+| --- | --- | --- | --- | --- | --- |
+| 433 | 1.28 | live | `live` | `live` | 不绑定协议版本 |
+
+```c
+int32_t calcite_v1_live_lod_cancel(uint64_t ctx, int32_t request_id);
+```
+
+| 参数 | 类型 | 说明 |
+| --- | --- | --- |
+| `request_id` | `i32` | `live_lod_request` 返回的正数请求 ID。 |
+
+成功时返回 0。
