@@ -590,6 +590,7 @@ pub struct LodPool {
     done_rx: Receiver<LodDone>? = none
     cancel: CancelSlots? = none
     workers: List<Thread> = List<Thread>()
+    ray_terrains: Map<usize, Terrain> = Map<usize, Terrain>()
 }
 
 impl LodPool {
@@ -606,6 +607,27 @@ impl LodPool {
 
     pub fn set_dim_spec(mut self, spec: own LodDimSpec) {
         self.dims.insert(spec.dim_idx, spec)
+    }
+
+    /// Takes a cached tick-thread `Terrain` for synchronous LOD raycasting, creating one lazily if needed.
+    pub fn take_ray_terrain(mut self, spec: LodDimSpec) -> Terrain? {
+        if let t = self.ray_terrains.remove(spec.dim_idx) {
+            return some(t)
+        }
+        if spec.flat {
+            return none
+        }
+        let gen = spec.gen else return none
+        let data = spec.data else return none
+        return match Terrain.new(data.value.copy(), gen.value.copy()) {
+            ok(t) => some(t),
+            err(_) => none,
+        }
+    }
+
+    /// Returns a tick-thread `Terrain` to the LOD raycast cache.
+    pub fn put_ray_terrain(mut self, dim_idx: usize, terrain: own Terrain) {
+        self.ray_terrains.insert(dim_idx, terrain)
     }
 
     fn ensure_cancel(mut self) -> CancelSlots {
@@ -766,6 +788,7 @@ impl LodPool {
         self.pending.clear()
         self.ready.clear()
         self.errors.clear()
+        self.ray_terrains.clear()
         self.to_tasks = none
         self.task_rx = none
         while let t = self.workers.pop() {

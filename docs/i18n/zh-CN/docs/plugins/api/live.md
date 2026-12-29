@@ -2526,3 +2526,25 @@ int32_t calcite_v1_live_lod_cancel(uint64_t ctx, int32_t request_id);
 | `request_id` | `i32` | `live_lod_request` 返回的正数请求 ID。 |
 
 成功时返回 0。
+
+## live_lod_raycast
+
+射线首先命中的方块或流体；已加载区块使用 `live_clip`，未加载区块使用维度的 LOD 地形生成器进行检测。射线在每个坐标轴上最多延伸 4,096 格。
+
+| ID | 引入版本 | 作用域 | 能力 | 特性 | API |
+| --- | --- | --- | --- | --- | --- |
+| 434 | 1.29 | live | `live` | `live` | 不绑定协议版本 |
+
+```c
+int32_t calcite_v1_live_lod_raycast(uint64_t ctx, uint64_t world, const uint8_t* from_ptr, size_t from_len, const uint8_t* to_ptr, size_t to_len, uint32_t blocks, uint32_t fluids, uint8_t* out_ptr, size_t out_cap);
+```
+
+| 参数 | 类型 | 说明 |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | 世界。 |
+| `from` | [`layout:Vec3`](types.md#vec3) | 起点。 |
+| `to` | [`layout:Vec3`](types.md#vec3) | 终点。 |
+| `blocks` | [`enum:LiveClip`](types.md#liveclip) | 已加载区块中参与检测的方块形状。 |
+| `fluids` | [`enum:LiveClipFluid`](types.md#liveclipfluid) | 参与检测的流体。 |
+
+结果： [`layout:LiveHit`](types.md#livehit). 命中结果。

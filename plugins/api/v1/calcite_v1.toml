@@ -12,7 +12,7 @@
 [abi]
 name = "calcite_v1"
 major = 1
-minor = 28
+minor = 29
 import_module = "calcite_v1"
 c_prefix = "calcite_v1_"
 plugin_event_base = 65536
@@ -8591,6 +8591,24 @@ doc = "Cancels a queued or running LOD section request started by `live_lod_requ
 params = [
     { name = "request_id", type = "i32", doc = "The positive request ID returned by `live_lod_request`." },
 ]
+
+[[function]]
+id = 434
+name = "live_lod_raycast"
+group = "live"
+scopes = ["live"]
+feature = "live"
+capability = "live"
+since = "1.29"
+doc = "The first block or fluid a line meets, checking loaded chunks with `live_clip` and unloaded chunks against the dimension's LOD terrain generator. The line goes at most 4,096 blocks along each axis."
+params = [
+    { name = "world", type = "handle:world", doc = "The world." },
+    { name = "from", type = "layout:Vec3", doc = "Where it starts." },
+    { name = "to", type = "layout:Vec3", doc = "Where it ends." },
+    { name = "blocks", type = "enum:LiveClip", doc = "Which shape of each block counts in loaded chunks." },
+    { name = "fluids", type = "enum:LiveClipFluid", doc = "Which fluids count." },
+]
+result = { type = "layout:LiveHit", doc = "What it met." }
 
 # Events. A handler gets its fields as an NBT compound keyed by field name (read with
 # `invocation_input`) and changes `mutable` ones with `event_set_field`. Field types map to NBT as:

@@ -14,13 +14,13 @@ pub const ABI_NAME: str = "calcite_v1"
 /// The ABI's major version. A plugin built for another major version is refused at load (D35).
 pub const ABI_MAJOR: u32 = 1
 /// The ABI's minor version. Minor versions only append.
-pub const ABI_MINOR: u32 = 28
+pub const ABI_MINOR: u32 = 29
 /// The version as `major << 16 | minor`, as `abi_version` and `calcite_v1_plugin_abi` give it.
-pub const ABI_VERSION: u32 = 0x1001c
+pub const ABI_VERSION: u32 = 0x1001d
 /// The first ID `event_define` gives a plugin event.
 pub const PLUGIN_EVENT_BASE: u32 = 65536
 /// How many functions the ABI has, which is also the native host table's slot count.
-pub const FN_COUNT: u32 = 434
+pub const FN_COUNT: u32 = 435
 /// How many events the ABI defines.
 pub const EVENT_COUNT: u32 = 82
 /// How many providers the ABI defines.
@@ -10169,6 +10169,18 @@ fn do_live_lod_cancel(token: u64, request_id: i32) ! AbiError {
     }
 }
 
+fn do_live_lod_raycast(token: u64, world: World, from: Vec3, to: Vec3, blocks: u32, fluids: u32) -> LiveHit ! AbiError {
+    var out: List<u8> = []
+    let status = abi.live_lod_raycast(token, world.raw, from.encode(), to.encode(), blocks, fluids, mut out)
+    if status < 0 {
+        fail AbiError { code: status }
+    }
+    let decoded = LiveHit.decode(out) else {
+        fail AbiError { code: STATUS_BAD_LAYOUT }
+    }
+    return decoded
+}
+
 impl RegionCtx {
     /// The host's ABI version. A plugin built against a later minor version checks features before
     /// using functions added since.
@@ -18035,5 +18047,12 @@ impl LiveCtx {
     /// Cancels a queued or running LOD section request started by `live_lod_request`.
     pub fn live_lod_cancel(self, request_id: i32) ! AbiError {
         try do_live_lod_cancel(self.token, request_id)
+    }
+
+    /// The first block or fluid a line meets, checking loaded chunks with `live_clip` and unloaded
+    /// chunks against the dimension's LOD terrain generator. The line goes at most 4,096 blocks
+    /// along each axis.
+    pub fn live_lod_raycast(self, world: World, from: Vec3, to: Vec3, blocks: u32, fluids: u32) -> LiveHit ! AbiError {
+        return try do_live_lod_raycast(self.token, world, from, to, blocks, fluids)
     }
 }

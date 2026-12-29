@@ -2005,6 +2005,11 @@ impl Context {
         self.c_prog_id = 0usize
     }
 
+    /// Enables or disables 3D cell caching during density sampling.
+    pub fn set_cached(mut self, cached: bool) {
+        self.cached = cached
+    }
+
     /// Resets per-chunk caches and bindings while keeping scratch buffer pools and static
     /// program analysis tables warm for the next chunk on this worker.
     pub fn reset(mut self) {

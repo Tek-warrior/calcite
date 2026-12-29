@@ -21,7 +21,7 @@ const FRAME_DIRECTION_CLOSED: u64 = 2
 /// anything else and refuses another major version (D35).
 @export_c("calcite_v1_plugin_abi")
 fn plugin_abi() -> u32 {
-    return 0x1001c
+    return 0x1001d
 }
 
 /// A native translator's state, owned by one claimed connection. The SDK calls the
@@ -6238,4 +6238,24 @@ extern "C" fn calcite_v1_live_lod_cancel(ctx: u64, request_id: i32) -> i32
 /// Cancels a queued or running LOD section request started by `live_lod_request`.
 pub fn live_lod_cancel(ctx: u64, request_id: i32) -> i32 {
     return unsafe { calcite_v1_live_lod_cancel(ctx, request_id) }
+}
+
+/// The raw import of `live_lod_raycast`.
+@import_module("calcite_v1", "live_lod_raycast")
+extern "C" fn calcite_v1_live_lod_raycast(ctx: u64, world: u64, from_ptr: *const u8, from_len: usize, to_ptr: *const u8, to_len: usize, blocks: u32, fluids: u32, out_ptr: *u8, out_cap: usize) -> i32
+
+/// The first block or fluid a line meets, checking loaded chunks with `live_clip` and unloaded
+/// chunks against the dimension's LOD terrain generator. The line goes at most 4,096 blocks along
+/// each axis.
+pub fn live_lod_raycast(ctx: u64, world: u64, from: List<u8>, to: List<u8>, blocks: u32, fluids: u32, out: mut List<u8>) -> i32 {
+    out.clear()
+    if out.capacity() < 48 {
+        out.reserve(48)
+    }
+    var n = unsafe { calcite_v1_live_lod_raycast(ctx, world, from.as_ptr(), from.len(), to.as_ptr(), to.len(), blocks, fluids, out.as_mut_ptr(), out.capacity()) }
+    if n > 0 and usize.wrap(n) > out.capacity() {
+        out.reserve(usize.wrap(n))
+        n = unsafe { calcite_v1_take_result(ctx, out.as_mut_ptr(), out.capacity()) }
+    }
+    return filled(mut out, n)
 }

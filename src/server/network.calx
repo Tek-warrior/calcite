@@ -412,7 +412,7 @@ import world.precipitation.{Precipitation}
 import world.random_ticks.{BlockRandom, RandomTicks}
 import worldgen.temperature.{Temperatures}
 import worldgen.providers.{GenContext, IntProvider}
-import worldgen.facts.{BlockSet, DOWN, Facts, LAVA_FLUID, NORTH, SOUTH, UP, WATER_FLUID, direction_name, direction_named, opposite, step_x, step_y, step_z}
+import worldgen.facts.{BlockSet, DOWN, EAST, Facts, LAVA_FLUID, NORTH, SOUTH, UP, WATER_FLUID, WEST, direction_name, direction_named, opposite, step_x, step_y, step_z}
 import worldgen.end.{Spike, fight_gateway_at, level_spikes, spike_blocks, spike_tops}
 import worldgen.interval.{Thrown}
 import worldgen.locate.{BiomeAsk, Nearest, Reach, Wanted as Sought}
@@ -181654,6 +181654,13 @@ impl HostV1 for LentServer {
         unsafe { _ = n.into_ptr() }
         return status
     }
+
+    fn live_lod_raycast(mut self, ctx: CtxToken, world: AbiHandle, from: AbiVec3, to: AbiVec3, blocks: u32, fluids: u32, out: mut LiveHit) -> i32 {
+        var n = unsafe { network_at(self.at) }
+        let status = n.value.on_live_lod_raycast(world, from, to, blocks, fluids, mut out)
+        unsafe { _ = n.into_ptr() }
+        return status
+    }
 }
 
 // A nameless binary NBT compound a live instance gave, none for no bytes, or the status of what's
@@ -185418,6 +185425,21 @@ impl Network {
         return STATUS_OK
     }
 
+    fn ensure_lod_spec(self, pool: mut LodPool, d: usize) -> LodDimSpec? {
+        if let s = pool.dim_spec(d) {
+            return some(s)
+        }
+        let gen_opt = if let g = self.world.dims[d].gen { some(g.copy()) } else { none }
+        return match LodDimSpec.build(d, self.world.dims[d].min_y, self.world.dims[d].height, self.world.dims[d].sea_level, self.world.dims[d].sky_light, self.world.dims[d].ceiling, self.world.dims[d].flat, 0, gen_opt, self.world.dims[d].ground) {
+            ok(built) => {
+                let shared = built.share()
+                pool.set_dim_spec(built)
+                some(shared)
+            },
+            err(_) => none,
+        }
+    }
+
     fn on_live_lod_request(mut self, world: AbiHandle, min_x: i32, min_z: i32, step: i32, size: i32) -> i32 {
         let d = self.live_world(world.raw) else return STATUS_STALE_HANDLE
         if size != LOD_GRID_SIZE { return STATUS_BAD_ARGUMENT }
@@ -185429,21 +185451,11 @@ impl Network {
             return STATUS_BAD_ARGUMENT
         }
         var pool = self.lod_pool.take() ?? LodPool.new()
-        let spec = match pool.dim_spec(d) {
+        let spec = match self.ensure_lod_spec(mut pool, d) {
             some(s) => s,
             none => {
-                let gen_opt = if let g = self.world.dims[d].gen { some(g.copy()) } else { none }
-                match LodDimSpec.build(d, self.world.dims[d].min_y, self.world.dims[d].height, self.world.dims[d].sea_level, self.world.dims[d].sky_light, self.world.dims[d].ceiling, self.world.dims[d].flat, 0, gen_opt, self.world.dims[d].ground) {
-                    ok(built) => {
-                        let shared = built.share()
-                        pool.set_dim_spec(built)
-                        shared
-                    },
-                    err(_) => {
-                        self.lod_pool = some(pool)
-                        return STATUS_INTERNAL
-                    },
-                }
+                self.lod_pool = some(pool)
+                return STATUS_INTERNAL
             },
         }
         let n_cols = usize.wrap(size * size)
@@ -185540,6 +185552,186 @@ impl Network {
         let status = pool.cancel_req(request_id)
         self.lod_pool = some(pool)
         return status
+    }
+
+    fn on_live_lod_raycast(mut self, world: AbiHandle, from: AbiVec3, to: AbiVec3, blocks: u32, fluids: u32, out: mut LiveHit) -> i32 {
+        let d = self.live_world(world.raw) else return STATUS_STALE_HANDLE
+        if blocks > LIVE_CLIP_FALL_DAMAGE or fluids > LIVE_CLIP_FLUID_WATER or not near_world(from) or not near_world(to) { return STATUS_BAD_ARGUMENT }
+        if (to.x - from.x).abs().max((to.y - from.y).abs()).max((to.z - from.z).abs()) > LIVE_CLIP_LENGTH { return STATUS_BAD_ARGUMENT }
+        let f = self.block_facts(d) else return STATUS_UNSUPPORTED
+        if self.movement == none { self.movement = some(MovementStates.new(f)) }
+        let m = self.movement.take() else return STATUS_INTERNAL
+        let loaded_hit = clip_chosen(f, m, self.levels[d], (from.x, from.y, from.z), (to.x, to.y, to.z), blocks, fluids)
+        self.movement = some(m)
+        out.x = loaded_hit.x
+        out.y = loaded_hit.y
+        out.z = loaded_hit.z
+        out.block_x = loaded_hit.bx
+        out.block_y = loaded_hit.by
+        out.block_z = loaded_hit.bz
+        out.side = u32.wrap(loaded_hit.face)
+        out.hit = if loaded_hit.missed { 0 } else { 1 }
+        let start = (from.x + (to.x - from.x) * 0.001, from.y + (to.y - from.y) * 0.001, from.z + (to.z - from.z) * 0.001)
+        out.inside = if not loaded_hit.missed and (loaded_hit.x, loaded_hit.y, loaded_hit.z) == start { 1 } else { 0 }
+
+        let dx = to.x - from.x
+        let dy = to.y - from.y
+        let dz = to.z - from.z
+        let total_len = (dx * dx + dy * dy + dz * dz).sqrt()
+        if total_len <= 1.0e-9 {
+            return STATUS_OK
+        }
+        let ux = dx / total_len
+        let uy = dy / total_len
+        let uz = dz / total_len
+        let t_limit = if loaded_hit.missed {
+            total_len
+        } else {
+            ((loaded_hit.x - from.x) * ux + (loaded_hit.y - from.y) * uy + (loaded_hit.z - from.z) * uz).max(0.0).min(total_len)
+        }
+        var pool = self.lod_pool.take() ?? LodPool.new()
+        let spec = match self.ensure_lod_spec(mut pool, d) {
+            some(s) => s,
+            none => {
+                self.lod_pool = some(pool)
+                return STATUS_OK
+            },
+        }
+        var ray_terrain = pool.take_ray_terrain(spec.share())
+        if let rt_val = ray_terrain.take() {
+            var rt = rt_val
+            rt.prepare_lod_ray()
+            ray_terrain = some(rt)
+        }
+        let world_min = spec.min_y
+        let world_top = world_min + spec.height
+        let include_fluids = fluids != 0u32
+        var chunk_full_cache = OpenHashMap<i64, bool>()
+        var t = 0.0
+        var prev_t = 0.0
+        var have_prev = false
+        loop {
+            let px = from.x + ux * t
+            let py = from.y + uy * t
+            let pz = from.z + uz * t
+            let bx = i32.saturate(px.floor())
+            let by = i32.saturate(py.floor())
+            let bz = i32.saturate(pz.floor())
+            if by >= world_min and by < world_top {
+                let ck = ChunkPos { x: bx >> 4, z: bz >> 4 }.pack()
+                let is_full = match chunk_full_cache.get(ck) {
+                    some(v) => v,
+                    none => {
+                        let v = self.levels[d].full(ChunkPos { x: bx >> 4, z: bz >> 4 })
+                        chunk_full_cache.insert(ck, v)
+                        v
+                    },
+                }
+                if not is_full {
+                    var solid = false
+                    if spec.flat {
+                        let idx = usize.wrap(by - world_min)
+                        solid = idx < spec.flat_states.value.len() and spec.flat_states.value[idx] != AIR_STATE
+                    } else if let rt_val = ray_terrain.take() {
+                        var rt = rt_val
+                        solid = match rt.lod_is_solid_at(bx, by, bz, include_fluids) { ok(v) => v, err(_) => false }
+                        ray_terrain = some(rt)
+                    }
+                    if solid {
+                        var lo = prev_t
+                        var hi = t
+                        if have_prev {
+                            for _ in 0..6 {
+                                let mid = (lo + hi) * 0.5
+                                let mx = i32.saturate((from.x + ux * mid).floor())
+                                let my = i32.saturate((from.y + uy * mid).floor())
+                                let mz = i32.saturate((from.z + uz * mid).floor())
+                                var mid_solid = false
+                                if my >= world_min and my < world_top {
+                                    let mck = ChunkPos { x: mx >> 4, z: mz >> 4 }.pack()
+                                    let m_full = match chunk_full_cache.get(mck) {
+                                        some(v) => v,
+                                        none => {
+                                            let v = self.levels[d].full(ChunkPos { x: mx >> 4, z: mz >> 4 })
+                                            chunk_full_cache.insert(mck, v)
+                                            v
+                                        },
+                                    }
+                                    if not m_full {
+                                        if spec.flat {
+                                            let midx = usize.wrap(my - world_min)
+                                            mid_solid = midx < spec.flat_states.value.len() and spec.flat_states.value[midx] != AIR_STATE
+                                        } else if let rt_val = ray_terrain.take() {
+                                            var rt = rt_val
+                                            mid_solid = match rt.lod_is_solid_at(mx, my, mz, include_fluids) { ok(v) => v, err(_) => false }
+                                            ray_terrain = some(rt)
+                                        }
+                                    }
+                                }
+                                if mid_solid {
+                                    hi = mid
+                                } else {
+                                    lo = mid
+                                }
+                            }
+                        }
+                        if loaded_hit.missed or hi < t_limit {
+                            let hx = from.x + ux * hi
+                            let hy = from.y + uy * hi
+                            let hz = from.z + uz * hi
+                            let hbx = i32.saturate(hx.floor())
+                            let hby = i32.saturate(hy.floor())
+                            let hbz = i32.saturate(hz.floor())
+                            let ax = ux.abs()
+                            let ay = uy.abs()
+                            let az = uz.abs()
+                            let fallback_face = if ay >= ax and ay >= az {
+                                if uy > 0.0 { DOWN } else { UP }
+                            } else if ax >= az {
+                                if ux > 0.0 { WEST } else { EAST }
+                            } else {
+                                if uz > 0.0 { NORTH } else { SOUTH }
+                            }
+                            let face = if not have_prev {
+                                fallback_face
+                            } else {
+                                let pbx = i32.saturate((from.x + ux * lo).floor())
+                                let pby = i32.saturate((from.y + uy * lo).floor())
+                                let pbz = i32.saturate((from.z + uz * lo).floor())
+                                if pby > hby { UP }
+                                else if pby < hby { DOWN }
+                                else if pbx > hbx { EAST }
+                                else if pbx < hbx { WEST }
+                                else if pbz > hbz { SOUTH }
+                                else if pbz < hbz { NORTH }
+                                else { fallback_face }
+                            }
+                            out.x = hx
+                            out.y = hy
+                            out.z = hz
+                            out.block_x = hbx
+                            out.block_y = hby
+                            out.block_z = hbz
+                            out.side = u32.wrap(face)
+                            out.hit = 1
+                            out.inside = if not have_prev { 1 } else { 0 }
+                        }
+                        break
+                    }
+                }
+            }
+            if t >= t_limit {
+                break
+            }
+            prev_t = t
+            have_prev = true
+            t = (t + 2.0).min(t_limit)
+        }
+        if let rt = ray_terrain {
+            pool.put_ray_terrain(d, rt)
+        }
+        self.lod_pool = some(pool)
+        return STATUS_OK
     }
 
     fn on_live_explode(mut self, world: AbiHandle, at: AbiVec3, power: f32, fire: bool, blocks: u32, source: AbiHandle, damage: String) -> i32 {

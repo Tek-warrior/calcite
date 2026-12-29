@@ -2526,3 +2526,25 @@ int32_t calcite_v1_live_lod_cancel(uint64_t ctx, int32_t request_id);
 | `request_id` | `i32` | El ID de solicitud positivo devuelto por `live_lod_request`. |
 
 Devuelve 0 si la operación se completa correctamente.
+
+## live_lod_raycast
+
+El primer bloque o fluido con el que se topa una línea, comprobando chunks cargados con `live_clip` y chunks descargados contra el generador de terreno LOD de la dimensión. La línea mide como máximo 4096 bloques en cada eje.
+
+| ID | Desde | Ámbitos | Capacidad | Funcionalidad | API |
+| --- | --- | --- | --- | --- | --- |
+| 434 | 1.29 | live | `live` | `live` | independiente de la versión del protocolo |
+
+```c
+int32_t calcite_v1_live_lod_raycast(uint64_t ctx, uint64_t world, const uint8_t* from_ptr, size_t from_len, const uint8_t* to_ptr, size_t to_len, uint32_t blocks, uint32_t fluids, uint8_t* out_ptr, size_t out_cap);
+```
+
+| Parámetro | Tipo | Descripción |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | El mundo. |
+| `from` | [`layout:Vec3`](types.md#vec3) | Dónde empieza. |
+| `to` | [`layout:Vec3`](types.md#vec3) | Dónde termina. |
+| `blocks` | [`enum:LiveClip`](types.md#liveclip) | Qué forma de cada bloque cuenta en chunks cargados. |
+| `fluids` | [`enum:LiveClipFluid`](types.md#liveclipfluid) | Qué fluidos cuentan. |
+
+Resultado: [`layout:LiveHit`](types.md#livehit). Con qué se topó.

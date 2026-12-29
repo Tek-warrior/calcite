@@ -2526,3 +2526,25 @@ int32_t calcite_v1_live_lod_cancel(uint64_t ctx, int32_t request_id);
 | `request_id` | `i32` | `live_lod_request` が返した正の要求 ID。 |
 
 成功時は 0 を返します。
+
+## live_lod_raycast
+
+直線が最初に交差するブロックまたは液体を返します。読み込み済みチャンクは `live_clip` で、未読み込みチャンクはディメンションの LOD 地形ジェネレーターで判定します。各軸最大 4,096 ブロックまで。
+
+| ID | 導入バージョン | スコープ | ケイパビリティ | 機能 | API |
+| --- | --- | --- | --- | --- | --- |
+| 434 | 1.29 | live | `live` | `live` | プロトコルバージョンに非依存 |
+
+```c
+int32_t calcite_v1_live_lod_raycast(uint64_t ctx, uint64_t world, const uint8_t* from_ptr, size_t from_len, const uint8_t* to_ptr, size_t to_len, uint32_t blocks, uint32_t fluids, uint8_t* out_ptr, size_t out_cap);
+```
+
+| 引数 | 型 | 説明 |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | ワールド。 |
+| `from` | [`layout:Vec3`](types.md#vec3) | 始点。 |
+| `to` | [`layout:Vec3`](types.md#vec3) | 終点。 |
+| `blocks` | [`enum:LiveClip`](types.md#liveclip) | 読み込み済みチャンクで判定に使うブロック形状。 |
+| `fluids` | [`enum:LiveClipFluid`](types.md#liveclipfluid) | 判定に含める液体。 |
+
+結果: [`layout:LiveHit`](types.md#livehit). 交差結果。

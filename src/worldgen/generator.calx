@@ -1411,6 +1411,40 @@ impl Terrain {
         return self.shape.is_lava_state(state)
     }
 
+    /// Resets transient density context once before a LOD ray loop while keeping the 2D noise cache.
+    pub fn prepare_lod_ray(mut self) {
+        self.ctx.reset()
+        self.ctx.whole = none
+        self.ctx.beard = none
+        self.ctx.blend = none
+        self.ctx.set_cached(false)
+        self.ctx.exact_zero_sign = false
+    }
+
+    /// Fast point solidity test against this dimension's density function and sea level for LOD raycasting.
+    pub fn lod_is_solid_at(mut self, bx: i32, by: i32, bz: i32, include_fluids: bool) -> bool ! Thrown {
+        if by < self.min_y or by >= self.min_y + self.height {
+            return false
+        }
+        let (low, noise_h) = clamped(self.shape, self.min_y, self.height)
+        if noise_h <= 0 {
+            return false
+        }
+        if by < low {
+            return true
+        }
+        if by >= low + noise_h {
+            return false
+        }
+        if include_fluids and by < self.shape.sea_level and not self.table.is_air(self.shape.default_fluid) {
+            return true
+        }
+        let fd_root = self.shape.density_root() else return false
+        let p = self.functions.value.program.copy()
+        let d = try sample(p, mut self.ctx, fd_root, bx, by, bz)
+        return d > 0.0f32
+    }
+
     /// Generates a single chunk's noise terrain + biome surface rules (skipping carvers for speed)
     /// for `step == 1` (`detailLevel == 6`) LOD streaming.
     pub fn lod_make_chunk(mut self, cx: i32, cz: i32) -> (Filled, List<BiomeContainer>) ! Thrown {

@@ -2526,3 +2526,25 @@ int32_t calcite_v1_live_lod_cancel(uint64_t ctx, int32_t request_id);
 | `request_id` | `i32` | Det positiva begärans-ID som returnerades av `live_lod_request`. |
 
 Returnerar 0 vid framgång.
+
+## live_lod_raycast
+
+Det första blocket eller vätskan en linje träffar, där laddade chunks kontrolleras med `live_clip` och oladdade chunks mot dimensionens LOD-terränggenerator. Linjen går högst 4 096 block längs varje axel.
+
+| Id | Sedan | Omfång | Behörighet | Funktion | API |
+| --- | --- | --- | --- | --- | --- |
+| 434 | 1.29 | live | `live` | `live` | versionstålig |
+
+```c
+int32_t calcite_v1_live_lod_raycast(uint64_t ctx, uint64_t world, const uint8_t* from_ptr, size_t from_len, const uint8_t* to_ptr, size_t to_len, uint32_t blocks, uint32_t fluids, uint8_t* out_ptr, size_t out_cap);
+```
+
+| Parameter | Typ | Beskrivning |
+| --- | --- | --- |
+| `world` | [`handle:world`](README.md#handles) | Världen. |
+| `from` | [`layout:Vec3`](types.md#vec3) | Var den börjar. |
+| `to` | [`layout:Vec3`](types.md#vec3) | Var den slutar. |
+| `blocks` | [`enum:LiveClip`](types.md#liveclip) | Vilken blockform som räknas i laddade chunks. |
+| `fluids` | [`enum:LiveClipFluid`](types.md#liveclipfluid) | Vilka vätskor som räknas. |
+
+Resultat: [`layout:LiveHit`](types.md#livehit). Vad den träffade.

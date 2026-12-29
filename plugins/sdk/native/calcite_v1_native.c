@@ -3512,4 +3512,12 @@ int32_t calcite_v1_live_lod_cancel(uint64_t ctx, int32_t request_id) {
     return t->live_lod_cancel(t->host, ctx, request_id);
 }
 
+int32_t calcite_v1_live_lod_raycast(uint64_t ctx, uint64_t world, const uint8_t* from_ptr, size_t from_len, const uint8_t* to_ptr, size_t to_len, uint32_t blocks, uint32_t fluids, uint8_t* out_ptr, size_t out_cap) {
+    const CalciteHostV1* t = calcite_v1_table;
+    if (t == NULL || t->fn_count <= 434u || (size_t)t->struct_size < offsetof(CalciteHostV1, live_lod_raycast) + sizeof(t->live_lod_raycast) || t->live_lod_raycast == NULL) {
+        return CALCITE_V1_STATUS_UNSUPPORTED;
+    }
+    return t->live_lod_raycast(t->host, ctx, world, from_ptr, from_len, to_ptr, to_len, blocks, fluids, out_ptr, out_cap);
+}
+
 #endif

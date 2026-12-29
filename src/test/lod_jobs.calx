@@ -225,6 +225,66 @@ pub fn main() {
         check(s.non_air_cols == 4096usize, "flat step={step}: expected flat layers")
         check(s.sky_lit_surface == 4096usize, "flat step={step}: expected sky-lit flat surface")
     }
+    // Verify LOD raycast point solidity and timing (target < 5 ms, limit < 20 ms for 864 m ray).
+    var ow_t = pool.take_ray_terrain(ow_spec.share()) ?? panic("overworld ray terrain failed")
+    ow_t.prepare_lod_ray()
+    var hit_y = -999
+    var y = 200
+    while y >= -64 {
+        let solid = match ow_t.lod_is_solid_at(0, y, 0, false) { ok(v) => v, err(_) => false }
+        if solid {
+            hit_y = y
+            break
+        }
+        y -= 2
+    }
+    check(hit_y >= -64, "overworld downward ray missed terrain from y=200")
+    let sky_start = unsafe { Instant.now() }
+    var sky_hit = false
+    var rx = 0.0
+    while rx <= 864.0 {
+        let solid = match ow_t.lod_is_solid_at(i32.saturate(rx.floor()), 280, 0, false) { ok(v) => v, err(_) => false }
+        if solid {
+            sky_hit = true
+            break
+        }
+        rx += 2.0
+    }
+    let sky_ms = f64.nearest(unsafe { Instant.now() }.nanos_since(sky_start)) / 1000000.0
+    println("raycast overworld: down_hit_y={hit_y}, sky_864m_hit={sky_hit}, sky_864m_ms={sky_ms:.2}")
+    check(not sky_hit, "overworld sky ray at y=280 unexpectedly hit terrain")
+    check(sky_ms < 20.0, "overworld 864 m sky raycast too slow: {sky_ms:.2} ms (limit 20.0 ms)")
+    pool.put_ray_terrain(ow_spec.dim_idx, ow_t)
+
+    var nether_t = pool.take_ray_terrain(nether_spec.share()) ?? panic("nether ray terrain failed")
+    nether_t.prepare_lod_ray()
+    var n_hit_y = -999
+    var ny = 90
+    while ny >= 0 {
+        let solid = match nether_t.lod_is_solid_at(0, ny, 0, true) { ok(v) => v, err(_) => false }
+        if solid {
+            n_hit_y = ny
+            break
+        }
+        ny -= 2
+    }
+    println("raycast nether: down_hit_y={n_hit_y}")
+    check(n_hit_y >= 0, "nether downward ray missed floor/lava from y=90")
+    pool.put_ray_terrain(nether_spec.dim_idx, nether_t)
+
+    var f_hit_y = -999
+    var fy = 80
+    while fy >= flat_spec.min_y {
+        let idx = usize.wrap(fy - flat_spec.min_y)
+        if flat_spec.flat_states.value[idx] != 0u32 {
+            f_hit_y = fy
+            break
+        }
+        fy -= 1
+    }
+    println("raycast flat: down_hit_y={f_hit_y}")
+    check(f_hit_y >= flat_spec.min_y, "flat downward ray missed ground from y=80")
+
     pool.close()
     println("ALL LOD TESTS PASSED")
 }
